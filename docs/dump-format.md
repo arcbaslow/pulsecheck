@@ -61,7 +61,7 @@ therefore always identical, in both outputs. `seq` is what findings cite.
 | `vendor` | string | `ga4`, `gads`, `floodlight`, `meta`, `metrica`, `amplitude`, `tiktok`, `generic`, `unparsed`, `datalayer`, `consent`, `request` |
 | `event` | string | vendor event name; dataLayer: value of `event` key or `(message)`; inline patterns are masked, and `METHOD /path` names also use URL path-segment rules |
 | `params` | object | flat-ish decoded params; vendor-native keys, not normalized |
-| `url` | string? | network only: full request URL (query preserved, body params merged into `params`) |
+| `url` | string? | network only: context rows keep origin and path only; parsed hits can retain query and body parameters |
 | `page` | string | page URL at capture time (SPA navigations update it), redacted using the same URL rules as `url` and the session header's `page` |
 | `consent` | object? | GCM state stamped at send time, once consent capture is on |
 | `redacted` | bool | true if the redaction pass masked anything in this line |
@@ -84,20 +84,24 @@ with consecutive `seq`. The skill counts events, not requests.
 
 ## vendor: "request" - context, not measurement
 
-Off by default, enabled with **API context** in the panel. The header's
-`capture.allRequests` records which - without it, a dump with no API calls in
-it is ambiguous between "none happened" and "we were not recording them".
+**API context** is off by default. When there are no context rows, check
+`capture.allRequests` in JSONL or “Site requests (non-tracking)” in Markdown.
+Report “capture off” if disabled, “capture state unknown” if unspecified,
+or “capture enabled; no context row observed” if enabled. The setting at
+export does not establish coverage throughout the session.
 
-Records metadata for XHR / fetch / beacon calls that carry no recognised event:
-the site's own API traffic. Static assets are excluded by URL extension and
-response MIME rather than by `_resourceType`, which is undocumented on the HAR
-entry. `event` is `METHOD /path`; `params` carries `host`, `status` and `mime`.
-Request bodies and query strings are not kept for context rows.
+For unrecognised calls that pass the static URL and response MIME filters,
+`event` gives the method and path, `params` gives host, status and MIME,
+and the row includes transport and request start time. The URL omits the
+query, and the body is absent. Exclude these rows from measurement inventory
+and duplicate checks.
 
-These are not tracking events and must never be counted as such. They exist
-so a finding can be anchored to what the site actually did: the form POST
-that carried the ИИН, and the pixel 200 ms later that carried a hash of it.
-Excluded from the duplicate check - a polling endpoint is not a double-count.
+For example, “POST /form (204) started 200 ms before the pixel request”
+describes the sequence. The same row could represent POSTs with different
+queries and bodies. Establishing what the POST contained, where a pixel
+identifier came from, or whether anyone forwarded, matched, stored or
+processed it requires independent evidence, such as a correlated application
+trace covering the claimed operation.
 
 ## Redaction
 
