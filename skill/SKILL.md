@@ -66,11 +66,17 @@ or a markdown plan).
      `vendor:"generic"` with a first-party `_host` is a home-grown collector:
      name it, say what it sends, and flag it if it carries identifiers the
      client did not mention.
-     `vendor:"request"` lines are the site's own API traffic, present only
-     when the auditor enabled it. They are context, never tracking events:
-     never count them in the inventory totals, never call them duplicates.
-     Use them to anchor findings - which backend call carried the data that
-     a pixel then sent onward, and how many ms apart.
+     Exclude `vendor:"request"` context rows from inventory and duplicate
+     checks. Cite the method, path, status and both network rows’ start
+     times (or their gap) to describe the observed sequence. Context rows
+     omit the body and query. Require independent evidence for claims about
+     request contents, identifier origin, forwarding, matching, storage or
+     processing. For duplicate purchases, report repeated outbound sends;
+     a claim about counted conversions needs destination-side evidence.
+     If no context row appears, check `capture.allRequests` (JSONL) or
+     “Site requests (non-tracking)” (Markdown). Report capture off, state
+     unknown if unspecified, or capture enabled with no context row observed.
+     None of these establishes that no API call occurred.
 4. **Report** (Russian by default, match the user's language if they asked
    in English). Structure:
    - Сводка: 3-5 предложений, самое дорогое - первым.
