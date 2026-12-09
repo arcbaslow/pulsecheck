@@ -17,4 +17,5 @@ jobs:
         with:
           node-version: 22
       - run: npm test
+      - run: node test/clear-panel.mjs
       - run: npm run validate:store

@@ -14,6 +14,7 @@ const state = {
   shown: 0,
   dropped: 0,
   startedAt: Date.now(),
+  clearedAt: null,
   page: '',
   userAgent: '',
   filter: '',
@@ -52,7 +53,9 @@ const isStatic = (req, entry) =>
 chrome.devtools.network.onRequestFinished.addListener((entry) => {
   if (!state.recording) return;
   try {
-    const ts = Date.parse(entry.startedDateTime) || Date.now();
+    const start = typeof entry.startedDateTime === 'string' ? Date.parse(entry.startedDateTime) : NaN;
+    if (state.clearedAt !== null && !(start > state.clearedAt)) return;
+    const ts = Number.isFinite(start) ? start : Date.now();
     const req = toRequest({
       url: entry.request.url,
       method: entry.request.method,
@@ -116,6 +119,9 @@ function drain() {
       state.dropped += payload.dropped || 0;
       if (state.dropped > 0) fail('buffer', state.dropped + ' dataLayer pushes dropped: the tap buffer was full');
       for (const item of payload.items) {
+        // Historical snapshots have an observation time, not a known push time.
+        if (state.clearedAt !== null &&
+            (item.historical || !Number.isFinite(item.ts) || item.ts <= state.clearedAt)) continue;
         const d = parseDataLayer(item.msg);
         add({
           source: d.source || 'datalayer',
@@ -137,7 +143,7 @@ function add(ev) {
   const e = {
     type: 'event',
     seq: ++state.seq,
-    ts: ev.ts || Date.now(),
+    ts: ev.ts ?? Date.now(),
     source: ev.source,
     vendor: ev.vendor,
     event: ev.event,
@@ -776,6 +782,7 @@ $('clear').addEventListener('click', () => {
   state.selected = null;
   fail('buffer', '');
   state.startedAt = Date.now();
+  state.clearedAt = state.startedAt;
   elapsed();
   $('chips').dataset.keys = '';
   $('chips').textContent = '';

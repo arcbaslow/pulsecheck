@@ -60,7 +60,7 @@ deliberate: this is a recorder you consciously run, not something always on.
 | Control | What it does |
 |---|---|
 | **Recording** | Red and pulsing while capturing. Click to pause and resume. |
-| **Clear** | Drops the timeline and restarts the clock. |
+| **Clear** | Starts a new audit and restarts the clock. Only requests and pushes known to have started strictly after the latest Clear are included. The click’s own millisecond, unknown starts and historical snapshots are omitted. Consent evidence starts fresh. Clear leaves the site’s consent settings alone. |
 | **API context** | Off by default. Adds method, host, path, status and MIME type for non-static site requests. Request bodies and query strings are excluded. |
 | **Scenario** | Free text, written into the dump header. |
 | **Filter** | Substring match across event name, vendor, URL and parameters. |
