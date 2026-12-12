@@ -42,6 +42,7 @@ or a markdown plan).
      original payloads before redaction; displayed keys are redacted.
      Repeated browser dedup keys mean doubled browser events: this capture
      cannot observe or establish pixel + CAPI pairs.
+   - For keys in `regionDependentConsent`, the effective region is unknown. Report that uncertainty without inferring a grant, denial or breach.
    - **Consent**: observations under denied Google Consent Mode storage:
      `cookieless` means the Google hit's `gcs` agrees with denied (expected),
      `mismatch` means it claims granted, `unsigned` means no decodable `gcs`,

@@ -457,6 +457,10 @@ function runChecks() {
     if (repeat) put(first, 'dupe', 'note', `Repeated at ${offset(repeat)}`,
       `The hit at ${offset(repeat)} repeats this one with ${SAME[d.kind] || 'the same key'}.`, repeat);
   }
+  for (const o of c.regionDependent) {
+    put(ordered[o.seq - 1], 'consent', 'note', 'Region-dependent consent',
+      `The effective region is unknown, so the captured defaults do not establish ${o.key} for this hit.`);
+  }
   let consent = 0;
   for (const o of c.consent) {
     const e = ordered[o.seq - 1];

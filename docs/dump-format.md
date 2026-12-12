@@ -66,6 +66,7 @@ therefore always identical, in both outputs. `seq` is what findings cite.
 | `consent` | object? | GCM state stamped at send time, once consent capture is on |
 | `redacted` | bool | true if the redaction pass masked anything in this line |
 | `raw` | string? | only for `vendor:"unparsed"` - undecoded body, truncated 4 KB |
+| `regionDependentConsent` | string[]? | Consent keys whose effective default depends on an unknown region. These keys are omitted from `consent`. |
 | `historical` | true? | pre-recording dataLayer entry, snapshotted at panel open; timeline displays `before`, consent commands still apply to later events |
 | `truncated` | true? | tap clipped payload at 200 keys/items or depth 6; omitted unless set |
 
@@ -135,7 +136,7 @@ strings still mask emails and plus-prefixed phones (never bare numeric ids).
 URL userinfo is cleared structurally, including encoded usernames. Nested
 URL decoding is bounded at three levels. Consent replay stamps only valid
 Consent Mode storage/user-data/personalization keys with granted/denied,
-numeric `wait_for_update` and string-array `region`; extra command fields
+numeric `wait_for_update` and legacy update metadata; extra command fields
 stay in the command's own params and are redacted there. Stamped consent
 also passes through redaction. Detection
 is incomplete; review exports before sharing. Scenario notes and the
@@ -175,3 +176,5 @@ This is the file you hand to an LLM, and it is the primary v0.1 output: it
 is self-contained, so a dump is legible and analysable without any tooling.
 The skill regenerates a richer analysis on top of it. The JSONL stays the
 machine contract for tracking-plan-lint.
+
+Regional default commands retain their scopes in redacted timeline parameters. For each key, a missing global fallback or disagreeing regional and fallback values leave the effective state indeterminate. An explicit update resolves the keys it sets. Live checks and Markdown report affected hits separately from denied-storage observations (`checks.regionDependent`). The hit signal, URL, timezone and locale do not establish the effective region. See [Google’s region-specific behavior](https://developers.google.com/tag-platform/security/guides/consent#region-specific_behavior).

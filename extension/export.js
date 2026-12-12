@@ -28,6 +28,50 @@ function consentState(params = {}) {
     (key === 'region' && Array.isArray(value) && value.every((v) => typeof v === 'string'))));
 }
 
+// A regional default is evidence about a possible location. Only stamp a
+// storage value when all observed possibilities, including the fallback, agree.
+function replayConsent(events) {
+  const known = {};
+  const fallback = {};
+  const regional = new Map();
+  const updated = new Set();
+  const dependent = new Set();
+  return [...events].sort((a, b) => a.ts - b.ts || a.seq - b.seq).map((e, i) => {
+    const stamped = { ...e, seq: i + 1 };
+    delete stamped.consent;
+    delete stamped.regionDependentConsent;
+    if (Object.keys(known).length) stamped.consent = { ...known };
+    if (dependent.size) stamped.regionDependentConsent = [...dependent].sort();
+    if (e.source !== 'consent') return stamped;
+    const isDefault = e.event === 'consent_default';
+    for (const [key, value] of Object.entries(consentState(e.params))) {
+      if (!CONSENT_TYPES.has(key)) {
+        if (key !== 'region' || !isDefault) known[key] = value;
+      } else if (!isDefault) {
+        updated.add(key);
+        known[key] = value;
+        dependent.delete(key);
+      } else if (!updated.has(key)) {
+        if (Object.hasOwn(e.params, 'region')) {
+          if (!regional.has(key)) regional.set(key, new Set());
+          regional.get(key).add(value);
+        } else {
+          fallback[key] = value;
+        }
+        const possibilities = regional.get(key);
+        if (possibilities && (possibilities.size > 1 || !possibilities.has(fallback[key]))) {
+          dependent.add(key);
+          delete known[key];
+        } else {
+          dependent.delete(key);
+          known[key] = fallback[key];
+        }
+      }
+    }
+    return stamped;
+  });
+}
+
 // Identical payloads sent to different streams are separate measurements.
 const streamId = (p) => (p && (p.tid || p.id || p.src || p.counter || p.pixel_code || p.api_key)) || '';
 
@@ -100,18 +144,12 @@ function duplicateSuspects(events) {
  */
 export function buildSession({ startedAt, page, notes = '', userAgent = '', events, capture = {} }) {
   const hits = [];
-  const consent = {};
-  const ordered = [...events]
-    .sort((a, b) => a.ts - b.ts || a.seq - b.seq)
-    .map((e, i) => ({ ...e, seq: i + 1 }));
+  const ordered = replayConsent(events);
   const dupes = duplicateSuspects(ordered);
   const out = ordered.map((e) => {
     const stamped = { ...e };
     if (stamped.historical !== true) delete stamped.historical;
     if (stamped.truncated !== true) delete stamped.truncated;
-    if (Object.keys(consent).length) stamped.consent = { ...consent };
-    else delete stamped.consent;
-    if (e.source === 'consent') Object.assign(consent, consentState(e.params));
     const { event, hits: h } = redactEvent(stamped);
     for (const x of h) hits.push({ ...x, seq: stamped.seq });
     return event;
@@ -163,7 +201,7 @@ function checks(events, hits, dupes) {
     byName.set(nk, (byName.get(nk) || 0) + 1);
   }
 
-  const consent = consentObservations(events);
+
 
   const piiByPath = new Map();
   for (const h of hits) {
@@ -179,7 +217,7 @@ function checks(events, hits, dupes) {
     vendors: [...byVendor.entries()].map(([vendor, v]) => ({ vendor, count: v.count, names: v.names.size, ids: [...v.ids] })).sort((a, b) => b.count - a.count),
     top: [...byName.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, 15),
     dupes,
-    consent,
+    ...consentObservations(events),
     pii: [...piiByPath.values()].map(({ kinds, ...p }) => ({ ...p, kind: [...kinds].join(', ') })).sort((a, b) => b.count - a.count),
     unparsed: events.filter((e) => e.vendor === 'unparsed').length,
     generic: events.filter((e) => e.vendor === 'generic').length,
@@ -187,7 +225,9 @@ function checks(events, hits, dupes) {
 }
 
 function consentObservations(events) {
-  return events
+  const regionDependent = events.filter((e) => e.regionDependentConsent?.includes(consentKey(e)))
+    .map((e) => ({ seq: e.seq, vendor: e.vendor, event: e.event, key: consentKey(e) }));
+  const consent = events
     .map((e) => ({ e, key: consentKey(e) }))
     .filter(({ e, key }) => key && e.consent && e.consent[key] === 'denied')
     .map(({ e, key }) => {
@@ -196,21 +236,13 @@ function consentObservations(events) {
       const kind = ['meta', 'tiktok'].includes(e.vendor) ? 'ungated' : claim === 'denied' ? 'cookieless' : claim === 'granted' ? 'mismatch' : 'unsigned';
       return { seq: e.seq, vendor: e.vendor, event: e.event, key, kind, gcs };
     });
+  return { consent, regionDependent };
 }
 
 // Same ordering, consent replay and rules as buildSession, without redaction.
 export function liveChecks(events) {
-  const consent = {};
-  const ordered = [...events]
-    .sort((a, b) => a.ts - b.ts || a.seq - b.seq)
-    .map((e, i) => {
-      const stamped = { ...e, seq: i + 1 };
-      if (Object.keys(consent).length) stamped.consent = { ...consent };
-      else delete stamped.consent;
-      if (e.source === 'consent') Object.assign(consent, consentState(e.params));
-      return stamped;
-    });
-  return { dupes: duplicateSuspects(ordered), consent: consentObservations(ordered) };
+  const ordered = replayConsent(events);
+  return { dupes: duplicateSuspects(ordered), ...consentObservations(ordered) };
 }
 
 // --- markdown ----------------------------------------------------------
@@ -260,6 +292,10 @@ export function toMarkdown(session) {
       const description = { cookieless: 'cookieless ping, expected', mismatch: 'the hit claims consent the page did not grant', unsigned: o.gcs ? 'unrecognised gcs on the hit' : 'no gcs on the hit', ungated: 'not gated by Consent Mode' }[o.kind];
       return `  - seq ${o.seq}: ${o.vendor} \`${o.event}\`, ${o.key}=denied${o.gcs ? ', gcs=' + o.gcs : ''}: ${description}`;
     }).join('\n') : ''));
+  if (c.regionDependent?.length) {
+    L.push(`- Region-dependent consent (effective region unknown): **${c.regionDependent.length}**`);
+    for (const o of c.regionDependent.slice(0, 20)) L.push(`  - seq ${o.seq}: ${o.vendor} \`${o.event}\`, ${o.key}`);
+  }
   L.push(`- Sensitive fields (masked): **${c.pii.length}**` +
     (c.pii.length ? '\n' + c.pii.map((p) => `  - \`${p.path}\` - ${p.kind}, ${p.count}x${p.inUrl ? ', **in a URL**' : ''} (seq ${p.seqs.join(', ')})`).join('\n') : ''));
   L.push(`- Not recognised by any parser: **${c.unparsed}**, caught by the generic parser: **${c.generic}**`);
