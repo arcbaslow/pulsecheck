@@ -602,6 +602,42 @@ t('consent replay only stamps valid Consent Mode keys and keeps extra fields in 
   for (const output of [toJsonl(s), toMarkdown(s)]) assert.ok(!output.includes(email));
 });
 
+const globalGrant = { analytics_storage: 'granted' };
+const alaskaDeny = { analytics_storage: 'denied', region: ['US-AK'] };
+const usGrant = { analytics_storage: 'granted', region: ['US'] };
+const caDeny = { analytics_storage: 'denied', region: ['US-CA'] };
+for (const [name, defaults, state, kind, gcs, update] of [
+  ['global then Alaska', [globalGrant, alaskaDeny]],
+  ['Alaska then global', [alaskaDeny, globalGrant]],
+  ['US then California', [usGrant, caDeny]],
+  ['California then US', [caDeny, usGrant]],
+  ['no fallback', [usGrant]],
+  ['separate keys', [globalGrant, { ad_storage: 'denied', region: ['US'] }], 'granted'],
+  ['agreeing defaults', [globalGrant, usGrant], 'granted'],
+  ['denied mismatch', [{ analytics_storage: 'denied' }], 'denied', 'mismatch', 'G101'],
+  ['denied cookieless', [{ analytics_storage: 'denied' }], 'denied', 'cookieless', 'G100'],
+  ['explicit update', [globalGrant, alaskaDeny], 'granted', undefined, 'G101', globalGrant],
+]) {
+  t('regional consent: ' + name, () => {
+    const events = defaults.map(params => ({ source: 'consent', vendor: 'consent', event: 'consent_default', params }));
+    if (update) events.push({ source: 'consent', vendor: 'consent', event: 'consent_update', params: update });
+    events.push({ source: 'network', vendor: 'ga4', event: 'purchase', params: { gcs: gcs || 'G101' } });
+    events.forEach((e, i) => { e.ts = e.seq = i + 1; });
+    const session = buildSession({ events, startedAt: 0, page: '' });
+    const rows = toJsonl(session).trim().split('\n').map(line => JSON.parse(line));
+    const hit = rows.at(-1);
+    assert.deepEqual(rows.slice(1, 1 + defaults.length).map(e => e.params), defaults);
+    assert.equal(hit.consent?.analytics_storage, state);
+    assert.deepEqual(hit.regionDependentConsent, !state ? ['analytics_storage'] : name === 'separate keys' ? ['ad_storage'] : undefined);
+    const live = liveChecks(events);
+    assert.deepEqual(live.regionDependent, session.checks.regionDependent);
+    assert.deepEqual(live.consent, session.checks.consent);
+    assert.deepEqual(live.consent.map(o => o.kind), kind ? [kind] : []);
+    assert.deepEqual(live.regionDependent.map(o => o.seq), state ? [] : [hit.seq]);
+    assert.equal(toMarkdown(session).includes('Region-dependent consent'), !state);
+  });
+}
+
 t('email in params is masked and flagged', () => {
   const { event, hits } = redactEvent({ params: { user_email_field: 'alice@example.com' } });
   assert.equal(event.params.user_email_field, 'a***@***.com');

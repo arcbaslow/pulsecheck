@@ -10,6 +10,7 @@ function setup() {
   window.fixture = { now: 12000 };
   Date.now = () => fixture.now;
   window.setInterval = (fn, ms) => { if (ms === 500) fixture.poll = fn; };
+  window.chrome ??= {};
   chrome.devtools = {
     network: {
       onRequestFinished: { addListener(fn) { fixture.finish = fn; } },
@@ -73,6 +74,17 @@ async function scenario() {
   reply([item(15500, denied), item(16001, { event: 'next' })]);
   const again = await json();
   check(again.length === 2 && again[1].event === 'next' && again[1].seq === 1, 'latest Clear');
+  fixture.poll();
+  reply([item(16002, ['consent', 'default', { analytics_storage: 'granted' }]),
+    item(16003, ['consent', 'default', { analytics_storage: 'denied', region: ['US-AK'] }])]);
+  hit(16004);
+  await new Promise(resolve => setTimeout(resolve, 500));
+  check(document.querySelector('#list').textContent.includes('Region-dependent consent'), 'live regional note');
+  const last = (await json()).at(-1);
+  check(last.regionDependentConsent?.[0] === 'analytics_storage' && !last.consent?.analytics_storage, 'regional JSONL');
+  click('md');
+  check((await fixture.blob.text()).includes('Region-dependent consent (effective region unknown): **1**'), 'regional Markdown');
+
 }
 
 const dir = mkdtempSync(join(tmpdir(), 'pulsecheck-panel-'));
