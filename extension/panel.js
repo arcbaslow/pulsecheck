@@ -423,7 +423,7 @@ const CONSENT_TEXT = {
   unsigned: 'Sent while consent denied',
   ungated: 'Sent while denied, not gated',
 };
-const KIND = { email: 'email', phone: 'phone', ip: 'IP address', secret: 'secret', national_id: 'national ID', name: 'name', identifier: 'identifier' };
+const KIND = { email: 'email', phone: 'phone', ip: 'IP address', secret: 'secret', national_id: 'national ID', name: 'name', identifier: 'identifier', unparsed: 'an undecodable body' };
 const masked = new WeakMap();
 
 function maskedHits(e) {

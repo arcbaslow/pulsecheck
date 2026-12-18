@@ -2,11 +2,19 @@
 // live panel view (the auditor sees their own session; the file does not).
 // The mask preserves enough shape to prove the leak without carrying it.
 
-const EMAIL = /[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+/g;
+const EMAIL = /(?<![\w.!#$%&'*+/=?^`{|}~-])[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+/g;
 const HAS_EMAIL = new RegExp(EMAIL.source); // /g regexes are stateful in .test()
 
 // Keys whose value is PII regardless of shape.
 const PII_KEY = /^(user[._]?id|uid|device[._]?id|em|ph|fn|ln|e[-_]?mail|email|e[-_]?mail[._]?address|phone|phone[._]?number|tel|telephone|msisdn|customer[._]?id|external[._]?id)$/i;
+const HASH_KEY = /^(sha256[._-]?(email[._-]?address|phone[._-]?number|first[._-]?name|last[._-]?name|street)|hashed[._-]?(email|phone([._-]?number)?)|(email|phone)[._-]?(hash|sha256))$/i;
+const PERSONAL_KEY = /^(street([._-]?address)?|address[._-]?(line[._-]?)?[12]|postal[._-]?code|post[._-]?code|zip([._-]?code)?|dob|date[._-]?of[._-]?birth|birth[._-]?(day|date))$/i;
+const PRODUCT_NAME_PATH = /(?:^|[.[])(?:products|items|impressions|promotions|contents|line_items)\]?\[\d+\]\.name$/i;
+
+function bareKey(key, vendor) {
+  if (vendor === 'ga4' && /^user\./i.test(key)) return key.slice(5);
+  return /^cd\[(.+)\]$/i.exec(key)?.[1] ?? key.replace(/^(?:epn?|upn?)\./i, '');
+}
 
 // Meta advanced matching values are hashes, so only the key gives them away. GA4 `up.*` also parses to `user.*`, hence the vendor gate.
 const META_FIELDS = 'em|ph|fn|ln|db|ge|ct|st|zp|country|external_id';
@@ -63,7 +71,11 @@ const KEEP_PHONE = /(?<!\d)\+\d[\d\s().-]{7,17}\d(?!\d)/g;
 const IPV4 = /(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w]|\.\d)/g;
 const IPV6 = /(?<![\w:])[a-f\d]*:[a-f\d:.]+(?![\w:])/gi;
 const IP_KEY = /^(ip|ip_address|client_ip|remote_addr|x-forwarded-for|uip|_uip)$/i;
-const VERSION_KEY = /^(uafvl|uapv)$|version/i;
+const VERSION_KEY = /^(uafvl|uapv)$|(?<!con)version/i;
+const ORDER_KEY = /^(transaction_id|order_?id|oid|ord|invoice_id)$/i;
+const limitedPhone = (key) => VERSION_KEY.test(key) || ORDER_KEY.test(key);
+// A leading space is what a query parser leaves of an unencoded plus.
+const plusLed = (s) => /^\s*\+|^\s/.test(s);
 
 function redactIps(s, path, hits, key = '') {
   if (VERSION_KEY.test(key)) return s;
@@ -89,72 +101,108 @@ function redactIps(s, path, hits, key = '') {
   });
 }
 
-function redactInline(s, path, hits, key = '', keep = false) {
+function redactInline(s, path, hits, key = '') {
   let out = s.replace(EMAIL, (m) => {
     hits.push({ path, kind: 'email' });
     return `${m[0]}***@***.${m.split('.').pop()}`;
   });
-  out = (keep ? out : redactIps(out, path, hits, key)).replace(keep ? KEEP_PHONE : INLINE_PHONE, (m) => {
+  const keep = KEEP.test(key);
+  if (!keep) out = redactIps(out, path, hits, key);
+  if (limitedPhone(key) && !plusLed(s)) return out;
+  return out.replace(keep ? KEEP_PHONE : INLINE_PHONE, (m) => {
     if (!looksLikePhone(m)) return m;
     hits.push({ path, kind: 'phone' });
     return maskPhone(m);
   });
-  return out;
 }
 
 // Request bodies and parser fallbacks often arrive as strings. Decode the two
 // structured formats browsers commonly send so key-based rules (including IIN)
 // still apply. Preserve the original byte-for-byte when nothing is redacted.
-function redactEmbedded(s, path, hits, key = '', urlValues = false, urlDepth = 0) {
+function redactEmbedded(s, path, hits, key = '', urlDepth = 0, context = {}) {
   const trimmed = s.trim();
 
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
       const before = hits.length;
-      const value = walk(JSON.parse(s), path, hits, urlDepth);
+      const value = walk(JSON.parse(s), path, hits, urlDepth, context, key);
       if (hits.length > before) return JSON.stringify(value);
       return s;
     } catch {
-      // A partial body is still eligible for conservative inline masking.
+      // Broken JSON has lost the keys needed to mask its values.
+      if (!key && path === 'raw' && /"\s*:/.test(s)) {
+        hits.push({ path, kind: 'unparsed' });
+        return '[redacted]';
+      }
     }
   }
 
   if (trimmed.includes('=')) {
     try {
-      const form = new URLSearchParams(s);
       const before = hits.length;
       const maskedForm = new URLSearchParams();
       const keys = new Map();
-      for (const [key, value] of [...form]) {
-        const maskedKey = redactKey(key, path, hits, keys);
+      let formHits = 0;
+      for (const pair of s.split('&')) {
+        const [k, v] = formPair(pair);
+        if (k === undefined) continue;
+        const eq = pair.indexOf('=');
+        const rawKey = eq < 0 ? pair : pair.slice(0, eq);
+        const rawValue = eq < 0 ? '' : pair.slice(eq + 1);
+        // A form-encoded plus is a space, but trackers also send +7701... unencoded,
+        // so a part left unmasked is checked again with its plus kept.
+        const literal = (raw) => formPair(raw.replace(/\+/g, '%2B') + '=')[0];
+        let mark = hits.length;
+        let maskedKey = redactKey(k, path, hits, keys);
+        formHits += hits.length - mark;
+        if (maskedKey === k && rawKey.includes('+')) {
+          const maskedLiteral = redactKey(literal(rawKey), path, hits, keys);
+          if (maskedLiteral !== literal(rawKey)) maskedKey = maskedLiteral;
+        }
         const fieldPath = path ? `${path}.${maskedKey}` : maskedKey;
-        const masked = urlValues && KEEP.test(key)
-          ? redactEmbedded(value, fieldPath, hits, key, true, urlDepth)
-          : redactValue(key, value, fieldPath, hits, urlDepth);
+        mark = hits.length;
+        let masked = redactValue(k, v, fieldPath, hits, urlDepth, context);
+        formHits += hits.length - mark;
+        if (masked === v && rawValue.includes('+')) {
+          const maskedLiteral = redactValue(k, literal(rawValue), fieldPath, hits, urlDepth, context);
+          if (maskedLiteral !== literal(rawValue)) masked = maskedLiteral;
+        }
         maskedForm.append(maskedKey, masked);
       }
-      if (hits.length > before) return maskedForm.toString();
+      if (formHits) return maskedForm.toString();
+      // No form rule fired, so this may be prose with an `=` in it: keep its bytes.
+      hits.length = before;
+      const out = s.replace(KEEP_PHONE, (m) => {
+        if (!looksLikePhone(m)) return m;
+        hits.push({ path, kind: 'phone' });
+        return maskPhone(m);
+      });
+      return IP_KEY.test(key) ? redactIps(out, path, hits, key) : out;
     } catch {
       // Fall through to inline masking.
     }
   }
 
-  return redactInline(s, path, hits, key, KEEP.test(key));
+  return redactInline(s, path, hits, key);
 }
 
-function redactValue(key, value, path, hits, urlDepth = 0, meta = false) {
+const identifierKey = (key) => PII_KEY.test(key) || HASH_KEY.test(key) || PERSONAL_KEY.test(key);
+
+function redactValue(rawKey, value, path, hits, urlDepth = 0, context = {}) {
   if (value === null || value === undefined) return value;
-  if (typeof value === 'object') return walk(value, path, hits, urlDepth);
+  const key = bareKey(rawKey, context.vendor);
+  if (typeof value === 'object') return walk(value, path, hits, urlDepth, context, rawKey);
   const s = String(value);
-  if (KEEP.test(key)) return typeof value === 'string' ? redactInline(value, path, hits, key, true) : value;
+  if (KEEP.test(key)) return typeof value === 'string' ? redactEmbedded(value, path, hits, key, urlDepth, context) : value;
   if (SENSITIVE_KEY.test(key)) {
     if (!s) return value;
     hits.push({ path, kind: 'secret' });
     return '[redacted]';
   }
-  if (PII_KEY.test(key) || META_WIRE_KEY.test(key) || (meta && META_PARSED_KEY.test(key)) || NAME_KEY.test(key) || NATIONAL_ID_KEY.test(key)) {
+  const name = NAME_KEY.test(key) && !PRODUCT_NAME_PATH.test(path);
+  if (identifierKey(key) || PII_KEY.test(rawKey.replace(/^upn?\./i, 'user.')) || META_WIRE_KEY.test(key) || (context.vendor === 'meta' && META_PARSED_KEY.test(key)) || name || NATIONAL_ID_KEY.test(key)) {
     if (!s) return value;
-    hits.push({ path, kind: NATIONAL_ID_KEY.test(key) ? 'national_id' : NAME_KEY.test(key) ? 'name' : 'identifier' });
+    hits.push({ path, kind: NATIONAL_ID_KEY.test(key) ? 'national_id' : name ? 'name' : 'identifier' });
     return HAS_EMAIL.test(s) ? maskEmail(s) : looksLikePhone(s) ? maskPhone(s) : maskName(s);
   }
   if (typeof value !== 'string') return value;
@@ -162,15 +210,13 @@ function redactValue(key, value, path, hits, urlDepth = 0, meta = false) {
     const u = new URL(s);
     if (u.protocol === 'http:' || u.protocol === 'https:') return redactUrl(s, hits, path, urlDepth);
   } catch { /* not an absolute HTTP(S) URL */ }
-  if (looksLikePhone(s)) {
+  if ((!limitedPhone(key) || plusLed(s)) && looksLikePhone(s)) {
     const ip = redactIps(s, path, hits, key);
     if (ip !== s) return ip;
     hits.push({ path, kind: 'phone' });
     return maskPhone(s);
   }
-  const inline = redactEmbedded(s, path, hits, key, false, urlDepth);
-  if (inline !== s) return inline;
-  return value;
+  return redactEmbedded(s, path, hits, key, urlDepth, context);
 }
 
 function redactKey(key, path, hits, keys) {
@@ -183,18 +229,19 @@ function redactKey(key, path, hits, keys) {
   return unique;
 }
 
-function walk(obj, path, hits, urlDepth = 0, meta = false) {
-  if (Array.isArray(obj)) return obj.map((v, i) => redactValue('', v, `${path}[${i}]`, hits, urlDepth));
+function walk(obj, path, hits, urlDepth = 0, context = {}, parentKey = '') {
+  if (Array.isArray(obj)) return obj.map((v, i) => redactValue(parentKey, v, `${path}[${i}]`, hits, urlDepth, context));
   const out = {};
   const keys = new Map();
   for (const [k, v] of Object.entries(obj)) {
     const key = redactKey(k, path, hits, keys);
-    out[key] = redactValue(k, v, path ? `${path}.${key}` : key, hits, urlDepth, meta);
+    out[key] = redactValue(k, v, path ? `${path}.${key}` : key, hits, urlDepth, context);
   }
   return out;
 }
 
 const decodePart = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+const formPair = (pair) => [...new URLSearchParams(pair)][0] || [];
 
 // Floodlight packs `key=value` pairs into one path segment with `;`, so such a
 // segment gets the query-string key rules instead of the segment-as-value rule.
@@ -214,7 +261,7 @@ function redactPairs(encodedSeg, field, hits, urlDepth) {
   }).join(';');
 }
 
-const keyedSegment = (key) => SENSITIVE_KEY.test(key) || PII_KEY.test(key) || NAME_KEY.test(key) || NATIONAL_ID_KEY.test(key);
+const keyedSegment = (key) => SENSITIVE_KEY.test(key) || PII_KEY.test(key) || HASH_KEY.test(key) || NAME_KEY.test(key) || NATIONAL_ID_KEY.test(key);
 
 function redactSegments(s, field, hits, urlDepth = 0) {
   const encoded = s.split('/');
@@ -223,7 +270,7 @@ function redactSegments(s, field, hits, urlDepth = 0) {
     const key = parts[i - 1] || '';
     // A segment under a sensitive or personal key is one value whatever it contains.
     if (!keyedSegment(key) && encoded[i].includes(';') && encoded[i].includes('=')) return redactPairs(encoded[i], `${field}.${i}`, hits, urlDepth);
-    const masked = redactValue(KEEP.test(key) ? '' : key, part, `${field}.${i}`, hits, urlDepth);
+    const masked = redactValue(KEEP.test(key) || PERSONAL_KEY.test(key) ? '' : key, part, `${field}.${i}`, hits, urlDepth);
     return masked === part ? encoded[i] : encodeURIComponent(masked);
   }).join('/');
 }
@@ -235,7 +282,7 @@ export function redactUrl(url, hits, path = 'url', urlDepth = 0) {
   // The authority is already handled. Scan individual tail components so URL
   // delimiters cannot become part of an email's local part.
   const masked = structured.replace(/^([a-z][a-z\d+.-]*:\/\/[^/?#]*)([\s\S]*)$/i, (_url, prefix, tail) =>
-    prefix + tail.split(/([/?#&=])/).map((part, i, parts) =>
+    prefix + tail.split(/([/?#&=;])/).map((part, i, parts) =>
       redactEncodedInline(part, path, hits, parts[i - 1] === '=' ? parts[i - 2] : '')).join(''));
   for (let i = before; i < hits.length; i++) hits[i].inUrl = true;
   return masked;
@@ -253,13 +300,15 @@ function redactEncodedInline(s, path, hits, key = '') {
   const prefix = decoded.match(/^[a-z][a-z\d+.-]*:\/\/[^/?#]*/i)?.[0].length || 0;
   let out = '', end = 0;
   const tail = decoded.slice(prefix);
-  for (const component of tail.matchAll(/[^/?#&=]+/g)) {
+  for (const component of tail.matchAll(/[^/?#&=;]+/g)) {
     // A value decoded out of a nested URL answers to its own `key=`, not to
     // the outer parameter's - otherwise `next=https%3A...%3Fcid%3D7701...`
     // masks a cid that would survive at the top level.
-    const own = component.index && tail[component.index - 1] === '=' ? tail.slice(0, component.index - 1).match(/[^/?#&=]*$/)[0] : key;
+    const own = component.index && tail[component.index - 1] === '=' ? tail.slice(0, component.index - 1).match(/[^/?#&=;]*$/)[0] : key;
+    const field = bareKey(decodePart(own));
     for (const match of component[0].matchAll(new RegExp(`${EMAIL.source}|${INLINE_PHONE.source}`, 'g'))) {
-      const masked = redactInline(match[0], path, hits, own, KEEP.test(own));
+      if (limitedPhone(field) && !component[0].startsWith('+') && !HAS_EMAIL.test(match[0])) continue;
+      const masked = redactInline(match[0], path, hits, field);
       if (masked === match[0]) continue;
       const start = prefix + component.index + match.index;
       out += s.slice(offsets[end], offsets[start]) + encodeURIComponent(masked);
@@ -271,7 +320,7 @@ function redactEncodedInline(s, path, hits, key = '') {
 
 function redactStructuredUrl(url, hits, path, urlDepth) {
   let u;
-  try { u = new URL(url); } catch { return redactEmbedded(String(url), path, hits, '', false, urlDepth); }
+  try { u = new URL(url); } catch { return redactEmbedded(String(url), path, hits, '', urlDepth); }
   const before = hits.length;
   const hostname = u.hostname.replace(/^\[|\]$/g, '');
   if (redactValue('', hostname, `${path}.host`, hits) !== hostname) u.hostname = 'redacted.invalid';
@@ -285,7 +334,7 @@ function redactStructuredUrl(url, hits, path, urlDepth) {
   let searchChanged = false;
   for (const [k, v] of u.searchParams) {
     const key = redactInline(k, `${path}.query`, hits);
-    const masked = KEEP.test(k) ? redactEmbedded(v, `${path}.${key}`, hits, k, false, urlDepth) : redactValue(k, v, `${path}.${key}`, hits, urlDepth);
+    const masked = redactValue(k, v, `${path}.${key}`, hits, urlDepth);
     search.append(key, masked);
     if (key !== k || masked !== v) searchChanged = true;
   }
@@ -294,9 +343,9 @@ function redactStructuredUrl(url, hits, path, urlDepth) {
   const query = hash.indexOf('?');
   if (query >= 0) {
     u.hash = redactSegments(hash.slice(0, query), `${path}.fragment`, hits, urlDepth) + '?' +
-      redactEmbedded(hash.slice(query + 1), `${path}.fragment`, hits, '', true, urlDepth);
+      redactEmbedded(hash.slice(query + 1), `${path}.fragment`, hits, '', urlDepth);
   } else if (hash.includes('=')) {
-    u.hash = redactEmbedded(hash, `${path}.fragment`, hits, '', true, urlDepth);
+    u.hash = redactEmbedded(hash, `${path}.fragment`, hits, '', urlDepth);
   } else {
     u.hash = redactSegments(hash, `${path}.fragment`, hits, urlDepth);
   }
@@ -310,6 +359,21 @@ function redactStructuredUrl(url, hits, path, urlDepth) {
 export function redactEvent(event) {
   const hits = [];
   const out = { ...event };
+  if (out.url) out.url = redactUrl(out.url, hits);
+  if (out.params) {
+    const context = { vendor: out.vendor };
+    if (out.vendor === 'generic' && out.params._path && out.url) {
+      const { _path, ...params } = out.params;
+      const path = new URL(out.url).pathname;
+      const last = (p) => p.split('/').filter(Boolean).pop();
+      if (out.event === last(_path) && last(path) !== last(_path)) out.event = decodePart(last(path));
+      out.params = { ...walk(params, '', hits, 0, context), _path: path };
+    } else {
+      out.params = walk(out.params, '', hits, 0, context);
+      const nameKey = out.vendor === 'ga4' ? 'en' : out.vendor === 'meta' ? 'ev' : null;
+      if (nameKey && out.event === event.params[nameKey]) out.event = out.params[nameKey];
+    }
+  }
   if (typeof out.event === 'string') {
     out.event = out.event.replace(/^([A-Z]+ )(\/.*)$/, (_name, method, path) => {
       const before = hits.length;
@@ -319,11 +383,9 @@ export function redactEvent(event) {
     });
     out.event = redactInline(out.event, 'event', hits);
   }
-  if (out.params) out.params = walk(out.params, '', hits, 0, out.vendor === 'meta');
   if (out.consent) out.consent = walk(out.consent, 'consent', hits);
-  if (out.url) out.url = redactUrl(out.url, hits);
   if (out.page) out.page = redactUrl(out.page, hits, 'page');
-  if (out.raw) out.raw = redactEmbedded(String(out.raw), 'raw', hits);
+  if (out.raw) out.raw = redactEmbedded(String(out.raw), 'raw', hits).slice(0, 4096);
   out.redacted = hits.length > 0;
   return { event: out, hits };
 }

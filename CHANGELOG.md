@@ -3,6 +3,17 @@
 Pulsecheck is now available on the
 [Chrome Web Store](https://chromewebstore.google.com/detail/pulsecheck-tracking-audit/fcdnmpffnfcbfhkokkfnilicjbpjdmnp).
 
+## 0.2.1 - 2026-12-18
+
+- Mask GA4 and Meta fields by their bare keys, including values in arrays, positional gtag set commands and JSON or forms inside retained fields.
+- Mask hashed contact fields, street addresses, postal codes and dates of birth. Apply URL path masking to generic collector paths and fallback event names.
+- Keep invalid GA4 Measurement Protocol envelopes as unparsed records. Hold up to 64 KB of a fallback body, redact it before clipping the export to 4,096 characters, and replace a JSON body that cannot be decoded with `[redacted]`.
+- Keep ecommerce product names readable and stop treating order ids and software versions as phone numbers unless they start with a plus sign.
+- Count expected cookieless pings separately from consent observations in Markdown, and leave unparsed records out of the duplicate check.
+- Report consent as region-dependent when regional defaults leave the effective value unknown.
+- Clear starts a new audit: only requests and pushes that started after it are kept.
+- Keep page-supplied text on one line in Markdown and size inline code delimiters to fit the content.
+
 ## 0.2.0 - 2026-11-05
 
 Panel redesign.

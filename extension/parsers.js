@@ -45,6 +45,15 @@ const multipart = (s) => {
 
 const form = (s) => multipart(s) || urlencoded(s);
 
+function rawBody(body) {
+  const limit = 64 * 1024;
+  // One UTF-16 code unit needs at most three bytes of UTF-8.
+  if (body.length <= limit / 3) return body;
+  const buffer = new Uint8Array(limit);
+  const { written } = new TextEncoder().encodeInto(body, buffer);
+  return new TextDecoder().decode(buffer.subarray(0, written));
+}
+
 const json = (s) => {
   if (!s) return null;
   const t = s.trim();
@@ -80,6 +89,10 @@ const floodlight = {
 };
 
 // --- ga4 ---------------------------------------------------------------
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const mpEvent = (e) => isObject(e) && (e.name === undefined || typeof e.name === 'string') &&
+  (e.params === undefined || isObject(e.params));
+
 // sGTM runs on client-owned domains, so host matching alone is not enough:
 // the query signature (v=2 + tid=G-) identifies GA4 anywhere.
 const ga4 = {
@@ -89,19 +102,25 @@ const ga4 = {
     (r.q.v === '2' && /^G-/.test(r.q.tid || '')) ||
     (r.host.endsWith('google-analytics.com') && r.path.includes('collect')),
   extract(r) {
-    const body = r.method === 'POST' ? json(r.body) : null;
-    if (body && !Array.isArray(body) && Array.isArray(body.events)) {
+    let body;
+    if (r.method === 'POST' && r.body) {
+      try { body = JSON.parse(r.body); } catch { if (/^\s*[[{]/.test(r.body)) body = null; }
+    }
+    if (body !== undefined) {
+      if (!Array.isArray(body?.events) || !body.events.length || !body.events.every(mpEvent)) {
+        return [{ vendor: 'unparsed', event: '(ga4 matched, nothing decoded)', params: {}, raw: rawBody(r.body) }];
+      }
       return body.events.map((e) => {
-        const params = { ...e?.params };
+        const params = { ...e.params };
         const tid = r.q.measurement_id || r.q.firebase_app_id;
         if (tid) params.tid = tid;
         for (const key of ['client_id', 'app_instance_id', 'user_id', 'timestamp_micros']) {
           if (key in body) params[key] = body[key];
         }
-        if (body.consent && typeof body.consent === 'object' && !Array.isArray(body.consent)) params.consent = body.consent;
+        if (isObject(body.consent)) params.consent = body.consent;
         if (r.path === '/debug/mp/collect') params.debug_mode = true;
         delete params.api_secret;
-        return { vendor: 'ga4', event: e?.name || '(no event name)', params };
+        return { vendor: 'ga4', event: e.name || '(no event name)', params };
       });
     }
     const base = r.q;
@@ -301,7 +320,7 @@ export const parsers = [gads, floodlight, ga4, meta, metrica, amplitude, tiktok,
 /**
  * dataLayer messages arrive as plain objects, arrays, or gtag `arguments`
  * objects (serialised to {0:..,1:..}). Consent commands are split out: the
- * panel stamps their state onto every later event.
+ * export replays global commands in send order.
  */
 export function parseDataLayer(msg) {
   if (msg === null || typeof msg !== 'object') return { event: '(message)', params: { value: msg } };
@@ -314,6 +333,7 @@ export function parseDataLayer(msg) {
     const [cmd, a, b] = args;
     if (cmd === 'consent') return { source: 'consent', event: 'consent_' + a, params: b || {} };
     if (cmd === 'event') return { event: String(a ?? '(unnamed)'), params: b || {} };
+    if (cmd === 'set' && typeof a === 'string' && args.length >= 3) return { event: 'gtag_set', params: { [a]: b } };
     return { event: 'gtag_' + cmd, params: { args: args.slice(1) } };
   }
   const { event, ...rest } = msg;
@@ -341,7 +361,7 @@ export function parse(req) {
         params: { error: String(err && err.message ? err.message : err) },
         url: req.url,
         transport: req.transport,
-        raw: (req.body || '').slice(0, 4096),
+        raw: rawBody(req.body),
       }];
     }
   }
@@ -351,6 +371,6 @@ export function parse(req) {
     params: {},
     url: req.url,
     transport: req.transport,
-    raw: (req.body || '').slice(0, 4096),
+    raw: rawBody(req.body),
   }] : [];
 }

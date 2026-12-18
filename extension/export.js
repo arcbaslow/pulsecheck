@@ -6,7 +6,7 @@
 import { redactEvent, redactUrl } from './redact.js';
 
 const SCHEMA = 1;
-const TOOL_VERSION = '0.2.0';
+const TOOL_VERSION = '0.2.1';
 
 const CONSENT_KEY = { ga4: 'analytics_storage', gads: 'ad_storage', floodlight: 'ad_storage', meta: 'ad_storage', tiktok: 'ad_storage' };
 
@@ -107,7 +107,7 @@ function duplicateSuspects(events) {
   const seen = new Map();
   const dupes = [];
   for (const e of events) {
-    if (e.vendor === 'request') continue;
+    if (e.vendor === 'request' || e.vendor === 'unparsed') continue;
     // Recording chunks carry only the counter id, so every pair would collide.
     if (e.vendor === 'metrica' && (e.event === 'webvisor' || e.event === 'clickmap')) continue;
     const keys = [
@@ -246,7 +246,17 @@ export function liveChecks(events) {
 }
 
 // --- markdown ----------------------------------------------------------
-const cell = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\n/g, ' ');
+const singleLine = (v) => String(v ?? '').replace(/\r\n|[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
+const plain = (v) => singleLine(v).replace(/`/g, '&#96;');
+const cell = (v) => plain(v).replace(/\|/g, '\\|');
+function code(value) {
+  const s = singleLine(value);
+  let width = 1;
+  for (const run of s.matchAll(/`+/g)) width = Math.max(width, run[0].length + 1);
+  const fence = '`'.repeat(width);
+  const pad = /^`|`$/.test(s) ? ' ' : '';
+  return fence + pad + s + pad + fence;
+}
 const table = (headers, rows) =>
   [`| ${headers.join(' | ')} |`, `|${headers.map(() => '---').join('|')}|`, ...rows.map((r) => `| ${r.map(cell).join(' | ')} |`)].join('\n');
 
@@ -282,22 +292,23 @@ export function toMarkdown(session) {
   L.push(`- Duplicate suspects: **${c.dupes.length}**` +
     (c.dupes.length ? '\n' + c.dupes.slice(0, 20).map((d) => {
       const e = events[d.b - 1];
-      const detail = d.kind === 'order_id' ? `${d.gap}ms apart (order id ${orderId(e)} repeated)`
-        : d.kind === 'dedup_key' ? `${d.gap}ms apart (dedup key ${dedupField(e)}=${e.params[dedupField(e)]} repeated)`
+      const detail = d.kind === 'order_id' ? `${d.gap}ms apart (order id ${plain(orderId(e))} repeated)`
+        : d.kind === 'dedup_key' ? `${d.gap}ms apart (dedup key ${dedupField(e)}=${plain(e.params[dedupField(e)])} repeated)`
         : `${d.gap}ms apart (same payload)`;
-      return `  - \`${d.key}\` - seq ${d.a} and ${d.b}, ${detail}`;
+      return `  - ${code(d.key)} - seq ${d.a} and ${d.b}, ${detail}`;
     }).join('\n') : ''));
-  L.push(`- Consent observations (sent while the Google Consent Mode storage they answer to was denied): **${c.consent.length}**` +
+  const cookieless = c.consent.filter((o) => o.kind === 'cookieless').length;
+  L.push(`- Consent observations: **${c.consent.length - cookieless}** (storage denied), expected cookieless pings: **${cookieless}**` +
     (c.consent.length ? '\n' + c.consent.slice(0, 20).map((o) => {
       const description = { cookieless: 'cookieless ping, expected', mismatch: 'the hit claims consent the page did not grant', unsigned: o.gcs ? 'unrecognised gcs on the hit' : 'no gcs on the hit', ungated: 'not gated by Consent Mode' }[o.kind];
-      return `  - seq ${o.seq}: ${o.vendor} \`${o.event}\`, ${o.key}=denied${o.gcs ? ', gcs=' + o.gcs : ''}: ${description}`;
+      return `  - seq ${o.seq}: ${o.vendor} ${code(o.event)}, ${o.key}=denied${o.gcs ? ', gcs=' + plain(o.gcs) : ''}: ${description}`;
     }).join('\n') : ''));
   if (c.regionDependent?.length) {
     L.push(`- Region-dependent consent (effective region unknown): **${c.regionDependent.length}**`);
-    for (const o of c.regionDependent.slice(0, 20)) L.push(`  - seq ${o.seq}: ${o.vendor} \`${o.event}\`, ${o.key}`);
+    for (const o of c.regionDependent.slice(0, 20)) L.push(`  - seq ${o.seq}: ${o.vendor} ${code(o.event)}, ${o.key}`);
   }
   L.push(`- Sensitive fields (masked): **${c.pii.length}**` +
-    (c.pii.length ? '\n' + c.pii.map((p) => `  - \`${p.path}\` - ${p.kind}, ${p.count}x${p.inUrl ? ', **in a URL**' : ''} (seq ${p.seqs.join(', ')})`).join('\n') : ''));
+    (c.pii.length ? '\n' + c.pii.map((p) => `  - ${code(p.path)} - ${p.kind}, ${p.count}x${p.inUrl ? ', **in a URL**' : ''} (seq ${p.seqs.join(', ')})`).join('\n') : ''));
   L.push(`- Not recognised by any parser: **${c.unparsed}**, caught by the generic parser: **${c.generic}**`);
   L.push('');
 
@@ -312,19 +323,19 @@ export function toMarkdown(session) {
   L.push('');
 
   L.push('## Redaction', '');
-  L.push('Pattern-based redaction masks detected emails, phones and IP addresses, plus values under recognised personal-identifier, person-name and secret keys in parameters, bodies, request URLs, page URLs and URL-valued parameters (including paths and fragments). IP detection applies to whole trimmed addresses or values under IP-like keys, excluding uafvl, uapv and keys containing version. Every event name undergoes inline pattern detection; paths in METHOD /path names use the same segment rules as URL paths. Client ids and other audit identifiers are kept by design. Event names and page_name are not treated as person-name keys. Detection is incomplete; review before sharing. Scenario notes and the user-agent string are not redacted. Every number in this file is derivable from the timeline at the end of the document.', '');
+  L.push('Pattern-based redaction masks detected emails, phones and IP addresses, plus values under recognised personal-identifier, person-name and secret keys in parameters, bodies, request URLs, page URLs and URL-valued parameters (including paths and fragments). IP detection applies to whole trimmed addresses or values under IP-like keys, excluding uafvl, uapv and keys containing version (conversion keys are not version keys). Every event name undergoes inline pattern detection; paths in METHOD /path names use the same segment rules as URL paths. Client ids and other audit identifiers are kept by design. Event names and page_name are not treated as person-name keys. Detection is incomplete; review before sharing. Scenario notes and the user-agent string are not redacted. Every number in this file is derivable from the timeline at the end of the document.', '');
 
   L.push('## Timeline');
   let page = null;
   for (const e of events) {
     if (e.page !== page) {
       page = e.page;
-      L.push('', `### ${page}`, '');
+      L.push('', `### ${plain(page)}`, '');
     }
     const t = ((e.ts - header.startedAt) / 1000).toFixed(1);
-    const src = e.source === 'network' ? `network/${hostOf(e.url) || '?'} · **${e.vendor}**` : e.source === e.vendor ? e.source : `${e.source} · **${e.vendor}**`;
-    const params = e.params && Object.keys(e.params).length ? ' `' + oneLine(e.params) + '`' : '';
-    L.push(`- \`${e.historical ? 'before' : '+' + t + 's'}\` **${e.seq}** · ${src} · \`${e.event}\`${params}`);
+    const src = e.source === 'network' ? `network/${plain(hostOf(e.url)) || '?'} · **${e.vendor}**` : e.source === e.vendor ? e.source : `${e.source} · **${e.vendor}**`;
+    const params = e.params && Object.keys(e.params).length ? ' ' + code(oneLine(e.params)) : '';
+    L.push(`- \`${e.historical ? 'before' : '+' + t + 's'}\` **${e.seq}** · ${src} · ${code(e.event)}${params}`);
   }
 
   L.push('', '---', '');

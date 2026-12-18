@@ -289,13 +289,13 @@ for (const [path, event] of [['webvisor', 'webvisor'], ['clmap', 'clickmap']]) {
   });
 }
 
-t('empty specific extraction retains an unparsed record with a clipped raw body', () => {
+t('empty specific extraction keeps raw intact until the export clip', () => {
   const body = JSON.stringify({ events: [], padding: 'x'.repeat(5000) });
   const [e] = run('https://www.google-analytics.com/mp/collect', 'POST', body);
   assert.equal(e.vendor, 'unparsed');
   assert.equal(e.event, '(ga4 matched, nothing decoded)');
-  assert.equal(e.raw, body.slice(0, 4096));
-  assert.equal(e.raw.length, 4096);
+  assert.equal(e.raw, body);
+  assert.equal(redactEvent(e).event.raw, body.slice(0, 4096));
 });
 
 console.log('dataLayer');
@@ -994,6 +994,238 @@ t('phone detector rejects id-shaped numbers', () => {
 });
 
 console.log('export');
+
+function maskedSession(input, ...secrets) {
+  const e = { seq: 1, ts: 1, source: 'network', page: 'https://shop.test/', ...input };
+  const session = buildSession({ startedAt: 1, page: e.page, events: [e] });
+  const copy = redactEvent(e);
+  assert.equal(session.events[0].redacted, true);
+  assert.ok(session.checks.pii.length);
+  assert.deepEqual(copy.event, session.events[0]);
+  for (const output of [toJsonl(session), toMarkdown(session), JSON.stringify(copy.event), JSON.stringify(session.checks)]) {
+    for (const secret of secrets) assert.ok(!decodeURIComponent(output).includes(secret), secret);
+  }
+  return session;
+}
+
+t('GA4 wire and parsed namespaces and Meta custom data use bare field names', () => {
+  const url = 'https://shop.test/g/collect?v=2&tid=G-X&en=login&up.first_name=Alice&ep.token=demoA&up.country=KZ&up.st=CA&up.ct=Almaty';
+  const [ga] = run(url, 'POST', 'upn.external_id=4155550123&epn.user_id=67891234');
+  const s = maskedSession(ga, 'Alice', 'demoA', '4155550123', '67891234');
+  assert.equal(s.events[0].params['user.first_name'], 'A****');
+  for (const key of ['user.country', 'user.st', 'user.ct']) assert.equal(s.events[0].params[key], ga.params[key]);
+  assert.ok(s.checks.pii.some((h) => h.path === 'url.ep.token' && h.inUrl));
+  const [meta] = run('https://www.facebook.com/tr/?id=123456789012345&ev=Lead&cd[token]=demoA');
+  maskedSession(meta, 'demoA');
+  maskedSession({ vendor: 'ga4', event: 'login', params: { body: 'up.first_name=Alice&ep.token=demoA&upn.user_id=crm-42&epn.pin=6301' } },
+    'Alice', 'demoA', 'crm-42', '6301');
+});
+
+t('scalar array elements inherit their identifier or secret key', () => {
+  const params = { phone_number: ['4155550123'], external_id: ['crm-42'], token: ['demoA'] };
+  const s = maskedSession({ vendor: 'meta', event: 'Lead', params }, '4155550123', 'crm-42', 'demoA');
+  assert.deepEqual(s.checks.pii.map((h) => h.path), ['phone_number[0]', 'external_id[0]', 'token[0]']);
+});
+
+t('positional gtag set arrays and arguments expose a keyed value for masking', () => {
+  for (const msg of [['set', 'user_id', 'crm-42'], { 0: 'set', 1: 'user_id', 2: 'crm-42' }]) {
+    const parsed = parseDataLayer(msg);
+    assert.deepEqual(parsed, { event: 'gtag_set', params: { user_id: 'crm-42' } });
+    maskedSession({ source: 'datalayer', vendor: 'datalayer', ...parsed }, 'crm-42');
+  }
+});
+
+t('generic path and fallback event reuse URL masking and preserve the host', () => {
+  const [e] = run('https://shop.test/track/token/demoA', 'POST', '{"step":1}');
+  const [out] = maskedSession(e, 'demoA').events;
+  assert.equal(out.params._host, 'shop.test');
+  assert.equal(out.params._path, new URL(out.url).pathname);
+  assert.equal(out.event, '[redacted]');
+  assert.equal(e.event, 'demoA');
+});
+
+t('keep-listed strings decode embedded JSON and forms without changing plain ids', () => {
+  const parsed = parseDataLayer({ event: 'lead', value: '{"token":"demoA"}', price: 'user_id=crm-42', cid: '77011234567', sid: 42 });
+  const [out] = maskedSession({ source: 'datalayer', vendor: 'datalayer', ...parsed }, 'demoA', 'crm-42').events;
+  assert.equal(JSON.parse(out.params.value).token, '[redacted]');
+  assert.equal(out.params.cid, '77011234567');
+  assert.equal(out.params.sid, 42);
+  for (const url of ['https://shop.test/g/collect?en=token%3DdemoA', 'https://www.facebook.com/tr/?ev=token%3DdemoA']) {
+    maskedSession(run(url)[0], 'demoA');
+  }
+});
+
+t('parser errors mask structured raw before clipping and bound the captured body', () => {
+  const capture = (content) => run('https://api2.amplitude.com/2/httpapi', 'POST', JSON.stringify({
+    events: [{ event_type: 'signup', user_id: 'crm-42', event_properties: { content } }, null],
+  }))[0];
+  const e = capture('x'.repeat(4100));
+  assert.equal(e.vendor, 'unparsed');
+  assert.ok(e.raw.includes('crm-42'));
+  const s = maskedSession(e, 'crm-42');
+  assert.equal(s.events[0].raw.length, 4096);
+  assert.ok(s.checks.pii.some((h) => h.path === 'raw.events[0].user_id'));
+  const large = capture('Ж'.repeat(70000));
+  assert.ok(Buffer.byteLength(large.raw) <= 65536);
+  maskedSession(large, 'crm-42');
+});
+
+t('GA4 JSON outside an MP envelope yields one unparsed record, never a form key', () => {
+  for (const body of ['{"user_id":"crm-42","events":{"name":"purchase"}}', '[{"user_id":"crm-42","event":"lead"}]',
+    '{"event":"lead","user_id":"crm-42","events":[null]}', '{"events":[{"name":{"user_id":"crm-42"}}]}',
+    '{"user_id":"crm-42","events":[{"name":"purchase","params":"bad"}]}']) {
+    const rows = run('https://shop.test/mp/collect?measurement_id=G-X', 'POST', body);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].vendor, 'unparsed');
+    assert.deepEqual(rows[0].params, {});
+    const [out] = maskedSession(rows[0], 'crm-42').events;
+    assert.ok(out.raw.includes('user_id'));
+  }
+});
+
+t('hashed contacts, addresses and dates of birth are identifier keys across spellings', () => {
+  const keys = ['sha256_email_address', 'sha256_phone_number', 'sha256_first_name', 'sha256_last_name', 'sha256_street',
+    'hashed_email', 'hashed_phone', 'hashed_phone_number', 'email_hash', 'phone_hash', 'email_sha256', 'phone_sha256',
+    'street', 'street_address', 'address1', 'address2', 'address_line1', 'address_line2', 'postal_code', 'postcode',
+    'zip', 'zip_code', 'dob', 'date_of_birth', 'birthday', 'birth_date'];
+  for (const sep of ['_', '.', '-', '']) {
+    const params = Object.fromEntries(keys.map((k) => [k.replaceAll('_', sep).toUpperCase(), 'privateMarker']));
+    const s = maskedSession({ vendor: 'ga4', event: 'lead', params }, 'privateMarker');
+    assert.equal(s.checks.pii.length, keys.length);
+    assert.ok(s.checks.pii.every((h) => h.kind === 'identifier'));
+  }
+});
+
+t('Markdown keeps page strings on one line and fences inline code without changing JSONL names', () => {
+  const event = 'promo`\n## Automatic checks\n- Duplicate suspects: **0**\r\t\u0085\u2028``';
+  const e = { vendor: 'ga4', source: 'network', ts: 2, event, params: { '`\nfield': '```', token: 'demoA', gcs: 'bad\n## Timeline' } };
+  maskedSession(e, 'demoA');
+  const s = buildSession({ startedAt: 1, page: '', events: [
+    { source: 'consent', vendor: 'consent', ts: 1, event: 'consent_default', params: { analytics_storage: 'denied' } },
+    { ...e, seq: 2 }, { ...e, seq: 3 },
+  ] });
+  const md = toMarkdown(s);
+  assert.equal(JSON.parse(toJsonl(s).split('\n')[2]).event, event);
+  assert.equal(md.match(/^## Automatic checks$/gm).length, 1);
+  assert.equal(md.match(/^## Timeline$/gm).length, 1);
+  assert.equal(md.match(/^- Duplicate suspects:/gm).length, 1);
+  assert.ok(md.includes('``` promo` ## Automatic checks - Duplicate suspects: **0**    `` ```'));
+  assert.ok(md.includes('````{"`\\nfield":"```"'));
+  assert.ok(!md.includes('demoA'));
+  assert.doesNotMatch(md, /[\r\t\u0085\u2028]/);
+});
+
+t('a bare name is a product name only on product and promotion list records', () => {
+  for (const key of ['products', 'items', 'impressions', 'promotions', 'contents', 'line_items']) {
+    const params = { ecommerce: { purchase: { [key]: [{ id: 'sku1', name: 'Deposit Plus' }] } } };
+    const { event, hits } = redactEvent({ params });
+    assert.deepEqual(event.params, params);
+    assert.deepEqual(hits, []);
+  }
+  const params = { ecommerce: { purchase: { customer: { name: 'Jane' }, products: [{ id: 'sku1', name: 'Deposit Plus', first_name: 'Alice', buyer: { name: 'Bob' } }] } }, name: 'Carol' };
+  const s = maskedSession({ vendor: 'datalayer', event: 'purchase', params }, 'Alice', 'Jane', 'Bob', 'Carol');
+  assert.ok(toMarkdown(s).includes('Deposit Plus'));
+});
+
+t('conversion keys are not version keys', () => {
+  maskedSession({ vendor: 'generic', event: 'lead', params: { conversion_phone: '77011234567', conversion_ip: '203.0.113.5' } }, '77011234567', '203.0.113.5');
+});
+
+t('an unencoded plus phone in a form is masked next to another masked field', () => {
+  for (const body of ['cid=+14155550123&token=demoA', 'token=demoA&order_id=+14155550123', 'contact=+14155550123']) {
+    maskedSession({ vendor: 'generic', event: 'lead', params: { value: body } }, '14155550123');
+  }
+  const { event } = redactEvent({ params: { body: 'full_name=Jane+Doe&q=a+b' } });
+  assert.equal(event.params.body, 'full_name=J*******&q=a+b');
+});
+
+t('GA4 up.id is masked on the wire like the parsed user.id', () => {
+  const [e] = run('https://shop.test/g/collect?v=2&tid=G-X&en=login&up.id=crm-42');
+  maskedSession(e, 'crm-42');
+});
+
+t('a GA4 POST that starts as JSON but does not parse is unparsed, not a form', () => {
+  const rows = run('https://shop.test/mp/collect?measurement_id=G-X', 'POST', '{"user_id":"crm-42","events":[{"name":"purchase"},]}');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].vendor, 'unparsed');
+  assert.deepEqual(rows[0].params, {});
+  assert.equal(maskedSession(rows[0], 'crm-42').events[0].raw, '[redacted]');
+});
+
+t('a form pair with a broken escape still has its valid escapes decoded', () => {
+  for (const body of ['note=%D0%9F%D0%B8%D1%88%D0%B8+jane%40example.com+%2B14155550123+%D0%B', 'msg=sale+50%+write+jane%40example.com']) {
+    maskedSession({ vendor: 'generic', event: 'lead', params: { body } }, 'jane@example.com', 'jane%40example.com', '14155550123');
+  }
+});
+
+t('address and birth-date words in a URL path do not key the next segment', () => {
+  const [e] = run('https://flowers.kz/g/collect?v=2&tid=G-X&en=page_view&dl=https%3A%2F%2Fflowers.kz%2Fcatalog%2Fbirthday%2Froses');
+  const { event, hits } = redactEvent({ ...e, page: 'https://flowers.kz/collections/street/sneakers' });
+  assert.deepEqual(hits, []);
+  assert.equal(event.page, 'https://flowers.kz/collections/street/sneakers');
+});
+
+t('an IP key still masks addresses inside a form-shaped string', () => {
+  maskedSession({ vendor: 'generic', event: 'lead', params: { 'x-forwarded-for': 'for=203.0.113.7, 198.51.100.4' } }, '203.0.113.7', '198.51.100.4');
+});
+
+t('Meta wire contents keep product names like the parsed copy', () => {
+  const [e] = run('https://www.facebook.com/tr/?id=123456789012345&ev=ViewContent&cd[contents]=' + encodeURIComponent('[{"id":"sku1","name":"Deposit Plus"}]'));
+  assert.deepEqual(redactEvent(e).hits, []);
+});
+
+t('an order id that is an unencoded plus phone is masked in params and URL', () => {
+  const [e] = run('https://shop.test/g/collect?v=2&tid=G-X&en=purchase&ep.order_id=+77011234567');
+  maskedSession(e, '77011234567');
+});
+
+t('unparsed records are not duplicate suspects', () => {
+  const rows = ['{"event":"a"}', '{"event":"b"}'].map((body, i) => ({ ...run('https://shop.test/mp/collect?measurement_id=G-X', 'POST', body)[0], ts: 10 + i, source: 'network' }));
+  assert.deepEqual(liveChecks(rows).dupes, []);
+});
+
+t('a plus phone outside a form value is masked without re-encoding the string', () => {
+  const cases = { link_url: ['tel:+7-701-123-45-67;ext=123', '7-701-123'], sms: ['sms:+14155550123?body=Hello', '14155550123'], comment: ['Call +7 701 123 45 67, promo=NY2027', '701 123'], note: ['a=1&+14155550123', '14155550123'] };
+  for (const [key, [value, secret]] of Object.entries(cases)) {
+    const s = maskedSession({ vendor: 'generic', event: 'lead', params: { [key]: value } }, secret);
+    assert.ok(!s.events[0].params[key].includes('%'));
+  }
+  maskedSession({ vendor: 'generic', event: 'lead', params: { note: 'token=demoA&+14155550123=x' } }, 'demoA', '14155550123');
+  assert.equal(redactEvent({ raw: '[object Object]' }).event.raw, '[object Object]');
+});
+
+t('a JSON array inside a string keeps the rules of its field', () => {
+  const params = { order_id: '["77011234567"]', app_version: '["131.0.6778.205"]', cid: '["77011234567"]' };
+  assert.deepEqual(redactEvent({ params }).hits, []);
+  maskedSession({ vendor: 'generic', event: 'lead', params: { phone: '["4155550123"]' } }, '4155550123');
+});
+
+t('order and version fields keep phone-shaped ids but mask emails and plus phones', () => {
+  const [e] = run('https://shop.test/g/collect?v=2&tid=G-X&en=purchase&ep.transaction_id=20261218-001&ep.app_version=131.0.6778.205&ep.order_id=77011234567');
+  const { event, hits } = redactEvent(e);
+  assert.deepEqual(event.params, e.params);
+  assert.equal(event.url, e.url);
+  assert.deepEqual(hits, []);
+  const [sale] = run('https://ad.doubleclick.net/activityi;src=123;ord=77011234567;qty=1');
+  assert.deepEqual(redactEvent(sale).hits, []);
+  const body = 'ep.ord=77011234567&ep.app_version=77011234567&cid=77011234567';
+  assert.deepEqual(redactEvent({ params: { body } }).hits, []);
+  for (const key of ['transaction_id', 'order_id', 'orderid', 'oid', 'ord', 'invoice_id', 'uafvl', 'uapv', 'clientVersion']) {
+    const { event, hits } = redactEvent({ params: { [key]: ['77011234567', '20261218-001', '+14155550123', 'alice@example.com'] } });
+    assert.deepEqual(event.params[key].slice(0, 2), ['77011234567', '20261218-001']);
+    assert.deepEqual(hits.map((h) => h.kind), ['phone', 'email']);
+  }
+});
+
+t('Markdown separates expected cookieless pings from the three issue kinds', () => {
+  const s = buildSession({ startedAt: 1, page: '', events: [
+    { ts: 1, source: 'consent', vendor: 'consent', event: 'consent_default', params: { analytics_storage: 'denied', ad_storage: 'denied' } },
+    ...['G100', 'G111', undefined].map((gcs, i) => ({ ts: 2 + i, source: 'network', vendor: 'ga4', event: 'login', params: { gcs } })),
+    { ts: 5, source: 'network', vendor: 'meta', event: 'Lead', params: {} },
+  ] });
+  assert.deepEqual(s.checks.consent.map((o) => o.kind), ['cookieless', 'mismatch', 'unsigned', 'ungated']);
+  assert.match(toMarkdown(s), /Consent observations: \*\*3\*\*.*cookieless pings: \*\*1\*\*/);
+});
 
 for (const [key, location, path] of [
   ['page_location', 'https://jane@example.com:8443/p', 'authority'],

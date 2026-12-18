@@ -123,8 +123,9 @@ match.
 - No backend, account, telemetry or extension-owned network requests.
 - No host, storage, download, `webRequest` or debugger permission.
 - Redaction runs before either export is created.
-- Detected emails, phone numbers, structured name and national-ID fields, and
-  user/device identifiers are masked.
+- Detected emails, phone numbers and IP addresses are masked, along with
+  structured fields for personal names, street addresses, postal codes,
+  birth dates, hashed contact details, national IDs and user/device identifiers.
 - Structured credential and payment-secret fields are replaced completely.
 - Measurement and deduplication keys such as `tid`, `cid`, `sid`, `eid`,
   `event_id` and `insert_id` are preserved because the audit needs them.
@@ -200,7 +201,7 @@ Validate the store package inputs:
 npm run validate:store
 ```
 
-The current suite has 62 checks covering parsers, sanitized live captures, the
+The test suite covers parsers, sanitized live captures, the
 data-layer tap, redaction, consent replay, duplicate detection and both export
 formats.
 

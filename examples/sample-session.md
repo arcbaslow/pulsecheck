@@ -12,7 +12,7 @@
 | Pre-recording dataLayer entries | 2 (snapshot at panel open; their time is the snapshot time) |
 | Site requests (non-tracking) | NOT recorded - the "API context" toggle was off |
 | User agent | Chrome |
-| Dump schema | v1 (Pulsecheck 0.2.0) |
+| Dump schema | v1 (Pulsecheck 0.2.1) |
 
 Detection is incomplete; review before sharing. Scenario notes and the user-agent string are not redacted.
 
@@ -20,7 +20,7 @@ Detection is incomplete; review before sharing. Scenario notes and the user-agen
 
 - Duplicate suspects: **1**
   - `["ga4","G-DEMO123","purchase","A-1042"]` - seq 9 and 10, 100ms apart (order id A-1042 repeated)
-- Consent observations (sent while the Google Consent Mode storage they answer to was denied): **1**
+- Consent observations: **1** (storage denied), expected cookieless pings: **0**
   - seq 6: meta `InitiateCheckout`, ad_storage=denied: not gated by Consent Mode
 - Sensitive fields (masked): **0**
 - Not recognised by any parser: **0**, caught by the generic parser: **0**
