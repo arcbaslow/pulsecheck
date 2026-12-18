@@ -34,7 +34,12 @@ is not a parser (emitted when extract throws, or a specific match decodes nothin
   params as the hit's own claim, separate from stamped page consent.
   `/debug/mp/collect` sets `debug_mode:true`. Never copy `api_secret` into
   params; the request URL is retained and its secret is redacted on export.
-  Non-JSON bodies keep the form-line batch path.
+  A GA4 POST that parses as JSON must be an object with a nonempty `events`
+  array of objects. When present, `name` must be a string and `params` an
+  object. Missing event names use `(no event name)`. Any other
+  JSON envelope yields one `unparsed` record with `raw` redacted at export.
+  A body that starts as JSON but does not parse is also `unparsed`.
+  Only other bodies use the form-line batch path.
 
 ### meta
 - Match: host `facebook.com` or `connect.facebook.net`, path `/tr`

@@ -34,7 +34,7 @@ therefore always identical, in both outputs. `seq` is what findings cite.
 ## Session header (line 1)
 
 ```json
-{"type":"session","schema":1,"tool":"pulsecheck","version":"0.2.0",
+{"type":"session","schema":1,"tool":"pulsecheck","version":"0.2.1",
  "startedAt":1754812800000,"page":"https://example.kz/loan",
  "userAgent":"...","notes":"","capture":{"allRequests":false,"dropped":0,"truncated":0}}
 ```
@@ -65,10 +65,14 @@ therefore always identical, in both outputs. `seq` is what findings cite.
 | `page` | string | page URL at capture time (SPA navigations update it), redacted using the same URL rules as `url` and the session header's `page` |
 | `consent` | object? | GCM state stamped at send time, once consent capture is on |
 | `redacted` | bool | true if the redaction pass masked anything in this line |
-| `raw` | string? | only for `vendor:"unparsed"` - undecoded body, truncated 4 KB |
+| `raw` | string? | only for `vendor:"unparsed"` - body redacted before the 4 KB clip (4,096 characters) |
 | `regionDependentConsent` | string[]? | Consent keys whose effective default depends on an unknown region. These keys are omitted from `consent`. |
 | `historical` | true? | pre-recording dataLayer entry, snapshotted at panel open; timeline displays `before`, consent commands still apply to later events |
 | `truncated` | true? | tap clipped payload at 200 keys/items or depth 6; omitted unless set |
+
+Positional `gtag('set', 'user_id', 'crm-42')` commands arrive as arrays or
+arguments objects. Both yield `event:"gtag_set"` with the supplied key in
+`params`, for example `{"user_id":"c*****"}` after masking.
 
 `capture.dropped` counts dataLayer pushes lost when the tap's 5000-entry
 buffer filled. Each drain reports losses since the preceding drain and
@@ -111,19 +115,31 @@ addresses and values under recognised personal-identifier, person-name and
 national-id keys in `params`, including JSON and form-encoded bodies.
 Request URLs, page URLs (including the session header) and absolute HTTP(S)
 URL-valued parameters receive authority, query, path and fragment checks.
-Path segments use the previous segment as their key, and a segment packed
+Path segments use the previous segment as their key (address and birth-date
+words are not keys there, since they are ordinary catalogue paths), and a segment packed
 with `;`-separated `key=value` pairs (Floodlight) is redacted pair by pair
 under its own keys; this also applies to
-paths in `METHOD /path` event names. Every event name receives inline pattern
+paths in `METHOD /path` event names. Generic `_path` and fallback event names
+use the masked request path. Every event name receives inline pattern
 detection, but is not treated as a person-name value.
+
+GA4 `ep.`, `epn.`, `up.`, `upn.` and parsed `user.` keys and Meta `cd[...]`
+use the field name inside the namespace. Scalar array entries inherit their
+field's key. Identifier rules include hashed contacts, street addresses,
+postal codes and birth dates. A bare `name` on a record of a `products`, `items`, `impressions`,
+`promotions`, `contents` or `line_items` list is a product name and is kept.
+Order ids (`transaction_id`, `order_id`, `orderid`, `oid`, `ord`, `invoice_id`)
+and version fields only trigger phone detection with a leading `+`.
 
 IP detection applies to whole trimmed addresses (including bracketed IPv6)
 or values under IP-like keys (`ip`, `ip_address`, `client_ip`, `remote_addr`,
 `x-forwarded-for`, `uip`, `_uip`), excluding `uafvl`, `uapv` and keys containing
-`version`. URL hosts detected as IP addresses or phone numbers become
-`redacted.invalid`. Parser-error `raw` bodies
-receive JSON/form decoding and inline detection, without URL-aware handling
-of standalone URL strings or multipart parts.
+`version` (`conversion` keys are not version keys). URL hosts detected as IP addresses or phone numbers become
+`redacted.invalid`. The panel retains up to 64 KB of each parser-error `raw`
+body. Redaction decodes JSON and forms and applies inline detection before
+the 4,096-character export clip. If a JSON body with keys cannot be decoded, the
+export replaces it with `[redacted]`. Standalone URL strings and multipart
+parts do not receive URL-aware handling in `raw`.
 
 Masking sets `redacted:true` on affected event lines. Detected PII locations
 are themselves an audit finding; PII in a URL is always high severity.
@@ -132,7 +148,8 @@ Shape-preserving masks (`d***@***.com`, `+7*******42`) retain evidence of a leak
 Named credential and payment-secret fields are replaced with `[redacted]`
 rather than shape-preserving masks.
 Client ids and other audit identifiers are retained deliberately, but keep-listed
-strings still mask emails and plus-prefixed phones (never bare numeric ids).
+strings still decode embedded JSON and forms and mask emails and
+plus-prefixed phones (never bare numeric ids).
 URL userinfo is cleared structurally, including encoded usernames. Nested
 URL decoding is bounded at three levels. Consent replay stamps only valid
 Consent Mode storage/user-data/personalization keys with granted/denied,
@@ -159,7 +176,7 @@ omits top-level keys starting with `_`, plus `sct`, `seg`, `ts`, `random`,
 `rqm`, `r`, `num`, `timestamp`, `time`, `event_time`, dedup keys, `message_id`
 and non-sales Floodlight `ord`. Checks compare events before redaction;
 displayed keys are redacted. One suspect per repeated event, with order id
-taking priority over dedup key, then payload. Context rows are excluded.
+taking priority over dedup key, then payload. Context rows and `unparsed` records are excluded.
 
 `checks.consent` entries are `{seq, vendor, event, key, kind, gcs}` (`gcs`
 optional). GA4 answers to analytics_storage; Ads, Floodlight, Meta, TikTok
@@ -167,7 +184,9 @@ and the GA4 `(google_ads_sync)` ping answer to ad_storage. Under denied:
 `cookieless` = Google hit's gcs agrees (expected), `mismatch` = it claims
 granted, `unsigned` = missing or undecodable gcs, `ungated` = Meta/TikTok
 not gated by Consent Mode. Decode `G1ab` as ad_storage=a, analytics_storage=b,
-0 denied / 1 granted. These are observations; legal interpretation belongs
+0 denied / 1 granted. The Markdown headline counts `mismatch`, `unsigned` and
+`ungated` together and reports `cookieless` separately. All four kinds remain
+in `checks.consent`. These are observations; legal interpretation belongs
 to the analysis skill. Metrica and Amplitude are outside Consent Mode and
 are judged by the skill from the timeline. Other checks report masked PII
 locations and unparsed/generic counts.
