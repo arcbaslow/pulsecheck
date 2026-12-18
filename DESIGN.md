@@ -139,13 +139,13 @@ components:
     backgroundColor: "{colors.bg}"
   chip:
     backgroundColor: "{colors.bg}"
-    textColor: "{colors.text-2}"
+    textColor: "{colors.text-3}"
     typography: "{typography.label-sm}"
     rounded: "{rounded.md}"
     padding: "0 10px 0 8px"
     height: "26px"
   chip-on:
-    backgroundColor: "{colors.blue-tint}"
+    backgroundColor: "{colors.bg}"
     textColor: "{colors.text}"
   check:
     backgroundColor: "transparent"
@@ -220,7 +220,7 @@ Density is the default. Decoration is limited to tonal fills, hairlines and the 
 - Semantic green, amber and red reserved for check results and finding rows.
 - A categorical vendor palette, separate from the semantic one.
 - Monospace with tabular figures for times, counts and payloads.
-- 8px corners on every control; tonal fills instead of borders for on states.
+- 8px corners on every control; tonal fills instead of borders for on states of toggles and checks.
 
 ## Colors
 
@@ -229,12 +229,12 @@ A neutral Google-grey system with one blue voice, three semantic hues for findin
 ### Primary
 - **Google Blue** (`blue`): filled primary button (Save .md), focus outline, field focus border, selection highlight on the strip. The only filled colour in the toolbar.
 - **Deep Blue** (`blue-strong`): primary hover, ghost button text, link text, text on an on-state tint.
-- **Blue Tint** (`blue-tint`): on state of toggles, chips and checks, the open row, the selected column behind strip bars, ghost hover.
+- **Blue Tint** (`blue-tint`): on state of toggles and checks, the open row, the selected column behind strip bars, ghost hover.
 - **Blue Hover** (`blue-hover`): text selection.
 
 ### Semantic
 - **Pass Green** (`ok`, `ok-tint`): a live check count when the check is clean.
-- **Amber** (`warn`, `warn-mark`, `warn-tint`): warning text in the Check column, warning counts, the banner for capture errors (`#err`), and the amber mark under the strip baseline. `warn-mark` is the strip mark only; `warn` is the text colour.
+- **Amber** (`warn`, `warn-mark`, `warn-tint`): warning text in the Check column, warning counts, the banner for capture errors (`#err`), the masked lines in the expanded JSON (`warn-tint`), and the amber mark under the strip baseline. `warn-mark` is the strip mark only; `warn` is the text colour.
 - **Finding Red** (`bad`, `bad-mark`, `bad-tint`): failing check text and counts, failing row tint, red strip mark, unparsed vendor text.
 - **Record Red** (`rec`): the recording dot.
 
@@ -260,7 +260,7 @@ Applied as `:root.dark` when `chrome.devtools.panels.themeName` is `dark`; the p
 ### Named Rules
 **The One Blue Rule.** Blue means action, selection or focus. Nothing decorative is blue; a blue thing can be clicked or is the current selection.
 
-**The Findings Own Colour Rule.** Green, amber and red appear only where a check has a result: count badges, the Check column, finding row tints, strip marks and the capture error banner. Never use them for chrome or emphasis.
+**The Findings Own Colour Rule.** Green, amber and red appear only where a check has a result: count badges, the Check column, finding row tints, masked lines in the expanded JSON, strip marks and the capture error banner. Never use them for chrome or emphasis.
 
 **The Two Palettes Rule.** Vendor colours identify the sender; semantic colours judge the event. A vendor swatch never carries a verdict and a verdict never takes a vendor colour.
 
@@ -291,11 +291,12 @@ Applied as `:root.dark` when `chrome.devtools.panels.themeName` is `dark`; the p
 
 Full-height flex column inside the DevTools frame. Bands from top: toolbar (`#bar`, 7px 10px padding, wraps), overview (pulse strip plus a 280px checks column), vendor chips, capture error banner, table header, scrolling event list. Each band ends with a 1px `line` border.
 
-- **Toolbar order:** record toggle, Clear, API context, scenario field (grows, `flex: 1 1 200px`), filter field (`0 1 240px`), then event count and export actions pushed right. Save .md is the only filled button.
+- **Toolbar order:** record toggle, Clear, API context, scenario field (`flex: 1 1 120px`), filter field (`1 1 120px`, max 240px), then event count and export actions pushed right. Both fields shrink to 120px before anything wraps, so the toolbar is one row from 960px. Save .md is the only filled button.
 - **Pulse strip:** 108px tall, 14px side padding, canvas drawn at device pixel ratio. Page labels at 14px from top, bars grow upward from a baseline 26px above the bottom, tick labels below, finding marks (4px squares) just under the baseline.
 - **Event table:** CSS grid, columns 74px time (right-aligned), 112px vendor, 140 to 240px event, flexible parameters, 150 to 220px check; 14px column gap and side padding. Page headers are sticky and indent to the event column (102px).
 - **Spacing rhythm:** 6, 8, 10, 12 and 14px. Controls are 30px tall; chips and checks 26px; rows at least 24px.
-- **Narrow (max-width 860px):** checks drop below the strip and lay out in a row, the parameters column is hidden, time and vendor columns shrink to 64px and 96px.
+- **Narrow (max-width 860px):** checks drop below the strip and lay out in a row without the bar-height legend. Vendor chips stay on one line and scroll sideways inside their band. The table has three columns (64px time, 96px vendor, flexible event) and the header shows Time, Vendor, Event. The parameters cell is hidden; the Check cell moves to a second line from the vendor column to the right edge, wraps, and takes no space when empty. An expanded row spans the full width and stacks: reason, then the view switch and JSON, then the actions. The page and the event list do not scroll sideways from 360px up.
+- **Below 640px:** the record button shows the dot and timer only; the label stays in the accessibility tree and the `title`. The export group wraps if it does not fit.
 - **Popup:** 300px wide, 16px padding, numbered steps on a 22px grid column.
 
 ## Elevation & Depth
@@ -329,8 +330,8 @@ Quiet, flat, and dense.
 - **Focus:** fill returns to `bg` and the border turns `blue`.
 
 ### Chips
-- **Style:** vendor filter chips, 26px, 12px 500 text, `line-strong` border on `bg`, 8px vendor swatch.
-- **State:** on takes `blue-tint` fill and border with `text` colour; off keeps the border and shows the swatch as an outline ring.
+- **Style:** vendor filter chips, 26px, 12px 500 text, `line-strong` border on `bg`, 8px vendor swatch, then the vendor's event count in mono with tabular figures (`ga4 5`). Counts update as events arrive.
+- **State:** on keeps the neutral chip with `text` colour and a filled swatch; off turns the label and count `text-3` and shows the swatch as an outline ring. No blue in either state; focus uses the standard ring.
 
 ### Live checks
 - **Style:** full-width rows of 26px in the checks column: count badge then label. Badge is a 20px mono count on a tint that follows the check state (neutral, ok, warn, bad).
@@ -340,9 +341,10 @@ Quiet, flat, and dense.
 ### Event table
 - **Header:** `surface` band, table-head type, `text-2`.
 - **Page header:** sticky, `bg`, 600 page number plus mono path in `text-2`.
-- **Row:** 24px minimum, hairline divider, vendor swatch and name in `text-2`, event name 500, parameters mono truncated with an ellipsis, Check column text coloured by severity (bad, warn, note in `text-3`).
+- **Row:** 24px minimum, hairline divider, vendor swatch and name in `text-2`, event name 500, parameters mono truncated with an ellipsis, Check column text coloured by severity (bad, warn, note in `text-3`). A masked-field finding names the first masked path (`Masked in export: user.email`, then `and N more`).
 - **States:** hover `surface`; finding rows tinted from their severity; open row `blue-tint` with the detail view below.
-- **Detail:** JSON block (`json` fill, hairline, 8px corners, max 360px tall) beside a side column with the plain-language reason and ghost actions.
+- **Detail:** JSON block (`json` fill, hairline, 8px corners, max 360px tall) beside a side column (200 to 280px) with the plain-language reason and ghost actions. Go to links jump to the paired duplicate or, for a consent finding, to the consent command that denied the storage (`Go to consent at +0.0s`).
+- **Payload view:** when an event has masked values, two 26px buttons above the JSON, Captured and As exported, with `aria-pressed`. The pressed one is a `bg` button with a `line-strong` border; the other is borderless `text-2`. Lines that differ between the two views carry a `warn-tint` band.
 
 ### Popover
 API context confirm: 320px, 12px corners, hairline border, popover shadow, 14px 600 title, `text-2` body, right-aligned ghost then primary action.
@@ -357,7 +359,7 @@ Canvas timeline. Each event is a 3px bar in its vendor colour; bar height by sou
 - **Do** separate bands and rows with 1px `line` hairlines and layer with `surface` and `surface-2`.
 - **Do** set times, counts, paths and payloads in monospace with tabular figures.
 - **Do** tie every semantic colour to a check result that a user can click through to rows.
-- **Do** show on states with a `blue-tint` fill and off states with an outline ring.
+- **Do** show on states of toggles and checks with a `blue-tint` fill and off states with an outline ring.
 - **Do** define every colour for both the light and the dark theme under the same token name.
 
 ### Don't:

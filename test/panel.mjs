@@ -87,28 +87,68 @@ async function scenario() {
 
 }
 
-const dir = mkdtempSync(join(tmpdir(), 'pulsecheck-panel-'));
-try {
-  const ext = join(dir, 'extension');
-  cpSync(new URL('../extension/', import.meta.url), ext, { recursive: true });
-  const panel = join(ext, 'panel.html');
-  const script = '<script type="module" src="panel.js"></script>';
-  const html = readFileSync(panel, 'utf8');
-  assert.ok(html.includes(script));
-  writeFileSync(panel, html.replace(script, () => `<script>(${setup})()</script>
-    ${script}
-    <script type="module">
-      try { await (${scenario})(); document.body.dataset.result = 'passed'; }
-      catch (err) { document.body.dataset.result = err.message; }
-    </script>`));
-  const args = ['--headless', '--disable-gpu', '--disable-background-networking', '--allow-file-access-from-files',
-    '--user-data-dir=' + join(dir, 'profile'), '--virtual-time-budget=4000', '--dump-dom', pathToFileURL(panel).href];
-  if (process.getuid?.() === 0) args.unshift('--no-sandbox');
-  const { stdout, stderr, status, error } = spawnSync(process.env.CHROME_BIN || 'google-chrome', args, { encoding: 'utf8', timeout: 30000 });
-  if (error) throw error;
-  assert.equal(status, 0, stderr);
-  assert.equal(stdout.match(/<body[^>]* data-result="([^"]*)"/)?.[1], 'passed');
-  console.log('Clear panel regression passed');
-} finally {
-  rmSync(dir, { recursive: true, force: true });
+async function layout() {
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const narrow = location.hash === '#narrow';
+  // Headless Chromium widens a 411px window to its minimum (504px); the narrow layout still applies.
+  check((innerWidth <= 860) === narrow, 'viewport ' + innerWidth);
+  const path = 'customer.profile.contact_details.primary_email_address_for_receipts';
+  const nested = path.split('.').reduceRight((value, key) => ({ [key]: value }), 'jane@example.com');
+  fixture.poll();
+  fixture.reply(JSON.stringify({ page: 'https://example.test/', items: [
+    { ts: 12100, msg: ['consent', 'default', { analytics_storage: 'denied' }], layer: 'dataLayer' },
+    { ts: 12150, msg: { event: 'receipt', ...nested }, layer: 'dataLayer' },
+  ] }));
+  fixture.finish({
+    startedDateTime: new Date(12200).toISOString(),
+    request: { method: 'GET', url: 'https://www.google-analytics.com/g/collect?v=2&tid=G-TEST&gcs=G100&en=sign_up&ep.email=jane%40example.com' },
+  });
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const list = document.getElementById('list');
+  const fits = (when) => check(list.scrollWidth <= list.clientWidth, when + ': list overflow ' + list.scrollWidth + ' > ' + list.clientWidth);
+  const rows = [...document.querySelectorAll('#list .row.hit')];
+  const row = rows.find(r => r.querySelector('.c').textContent.includes('ep.email'));
+  check(row, 'masked finding row');
+  check(row.querySelector('.c').getBoundingClientRect().width > 100, 'Check cell width ' + row.querySelector('.c').getBoundingClientRect().width);
+  check((getComputedStyle(document.querySelector('#head span:nth-child(5)')).display === 'none') === narrow, 'header columns');
+  fits('closed');
+  row.click();
+  check([...row.querySelectorAll('.views button')].some(b => b.textContent === 'As exported'), 'As exported view');
+  const long = rows.find(r => r.querySelector('.c').textContent.includes('customer.profile'));
+  check(long, 'long-path finding row');
+  long.click();
+  check(long.querySelector('.why').textContent.includes(path), 'reason names the path');
+  fits('long path open');
 }
+
+function run(name, test, extra = [], hash = '') {
+  const dir = mkdtempSync(join(tmpdir(), 'pulsecheck-panel-'));
+  try {
+    const ext = join(dir, 'extension');
+    cpSync(new URL('../extension/', import.meta.url), ext, { recursive: true });
+    const panel = join(ext, 'panel.html');
+    const script = '<script type="module" src="panel.js"></script>';
+    const html = readFileSync(panel, 'utf8');
+    assert.ok(html.includes(script));
+    writeFileSync(panel, html.replace(script, () => `<script>(${setup})()</script>
+      ${script}
+      <script type="module">
+        try { await (${test})(); document.body.dataset.result = 'passed'; }
+        catch (err) { document.body.dataset.result = err.message; }
+      </script>`));
+    const args = ['--headless', '--disable-gpu', '--disable-background-networking', '--allow-file-access-from-files',
+      '--user-data-dir=' + join(dir, 'profile'), '--virtual-time-budget=4000', ...extra, '--dump-dom', pathToFileURL(panel).href + hash];
+    if (process.getuid?.() === 0) args.unshift('--no-sandbox');
+    const { stdout, stderr, status, error } = spawnSync(process.env.CHROME_BIN || 'google-chrome', args, { encoding: 'utf8', timeout: 30000 });
+    if (error) throw error;
+    assert.equal(status, 0, stderr);
+    assert.equal(stdout.match(/<body[^>]* data-result="([^"]*)"/)?.[1], 'passed', name);
+    console.log(name + ' passed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+run('Clear panel regression', scenario);
+run('Narrow panel', layout, ['--window-size=411,700'], '#narrow');
+run('Wide panel', layout, ['--window-size=1100,700']);

@@ -26,6 +26,7 @@ const state = {
   list: [],
   pageNo: new Map(),
   selected: null,
+  asExported: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -305,7 +306,21 @@ function paintFlags(e, el) {
   el.classList.toggle('hit', hit);
   if (hit) el.style.setProperty('--flag-tint', top.sev === 'bad' ? 'var(--bad-tint)' : 'var(--warn-tint)');
   const why = el.querySelector('.why');
-  if (why) why.textContent = flags.map((f) => f.why || f.text).join(' ');
+  if (!why) return;
+  why.textContent = flags.map((f) => f.why || f.text).join(' ');
+  const links = flags.filter((f) => f.ref);
+  const refs = el.querySelector('.refs');
+  const key = links.map((f) => f.check + f.ref.seq).join();
+  if (refs.dataset.key === key) return;
+  refs.dataset.key = key;
+  refs.replaceChildren(...links.map((f) => {
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.className = 'ghost';
+    go.textContent = f.check !== 'consent' ? 'Go to ' + offset(f.ref) : f.ref.historical ? 'Go to consent set before recording' : 'Go to consent at ' + offset(f.ref);
+    go.addEventListener('click', () => reveal(f.ref));
+    return go;
+  }));
 }
 
 function toggle(e, el, force) {
@@ -319,8 +334,38 @@ function toggle(e, el, force) {
     box.className = 'detail';
     box.addEventListener('click', (ev) => ev.stopPropagation());
     const pre = document.createElement('pre');
-    const view = (x) => JSON.stringify({ source: x.source, transport: x.transport, url: x.url, page: x.page, params: x.params }, null, 2);
-    pre.textContent = view(e);
+    const view = (x) => JSON.stringify({ source: x.source, transport: x.transport, event: x.event, url: x.url, page: x.page, params: x.params, raw: x.raw }, null, 2);
+    const payload = document.createElement('div');
+    payload.className = 'payload';
+    if (maskedHits(e).length) {
+      const captured = view(e);
+      const exported = view(redactEvent(e).event);
+      const show = (text, other) => {
+        const a = text.split('\n');
+        const b = other.split('\n');
+        pre.replaceChildren(...a.map((line, i) => span(a.length === b.length && line !== b[i] ? 'diff' : '', line)));
+      };
+      const views = document.createElement('div');
+      views.className = 'views';
+      views.setAttribute('role', 'group');
+      views.setAttribute('aria-label', 'Payload view');
+      const pick = (asExported) => {
+        state.asExported = asExported;
+        views.children[0].setAttribute('aria-pressed', String(!asExported));
+        views.children[1].setAttribute('aria-pressed', String(asExported));
+        asExported ? show(exported, captured) : show(captured, exported);
+      };
+      for (const label of ['Captured', 'As exported']) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        b.addEventListener('click', () => pick(label !== 'Captured'));
+        views.append(b);
+      }
+      pick(state.asExported);
+      payload.append(views);
+    } else pre.textContent = view(e);
+    payload.append(pre);
     const side = document.createElement('div');
     side.className = 'side';
     const why = document.createElement('p');
@@ -334,18 +379,8 @@ function toggle(e, el, force) {
       copy.textContent = (await copyText(view(redactEvent(e).event))) ? 'Copied' : 'Copy failed';
       setTimeout(() => (copy.textContent = 'Copy redacted JSON'), 1500);
     });
-    side.append(why);
-    for (const f of state.flags.get(e) || []) {
-      if (!f.ref) continue;
-      const go = document.createElement('button');
-      go.type = 'button';
-      go.className = 'ghost';
-      go.textContent = 'Go to ' + offset(f.ref);
-      go.addEventListener('click', () => reveal(f.ref));
-      side.append(go);
-    }
-    side.append(copy);
-    box.append(pre, side);
+    side.append(why, span('refs', ''), copy);
+    box.append(payload, side);
     el.appendChild(box);
     paintFlags(e, el);
     state.selected = e;
@@ -386,25 +421,30 @@ function setVendorVisible(vendor, chip, on) {
 
 function paint() {
   const total = state.events.length;
-  $('count').textContent = (state.shown === total ? '' : state.shown + ' of ') + total + (total === 1 ? ' event' : ' events');
-  const vendors = [...new Set(state.events.map((e) => e.vendor))];
+  $('count').replaceChildren((state.shown === total ? '' : state.shown + ' of ') + total, span('unit', total === 1 ? ' event' : ' events'));
+  const counts = new Map();
+  for (const e of state.events) counts.set(e.vendor, (counts.get(e.vendor) || 0) + 1);
+  const vendors = [...counts.keys()];
   const chips = $('chips');
-  if (chips.dataset.keys === vendors.join()) return;
-  chips.dataset.keys = vendors.join();
-  chips.textContent = '';
-  for (const v of vendors) {
-    const c = document.createElement('button');
-    c.type = 'button';
-    c.className = 'chip';
-    c.style.setProperty('--ink', `var(--v-${v}, var(--v-generic))`);
-    c.append(document.createElement('i'), v);
-    setVendorVisible(v, c, !state.hidden.has(v));
-    c.addEventListener('click', () => {
-      setVendorVisible(v, c, state.hidden.has(v));
-      repaintList();
-    });
-    chips.appendChild(c);
+  if (chips.dataset.keys !== vendors.join()) {
+    chips.dataset.keys = vendors.join();
+    chips.textContent = '';
+    for (const v of vendors) {
+      const c = document.createElement('button');
+      c.type = 'button';
+      c.className = 'chip';
+      c.dataset.vendor = v;
+      c.style.setProperty('--ink', `var(--v-${v}, var(--v-generic))`);
+      c.append(document.createElement('i'), v, span('n', ''));
+      setVendorVisible(v, c, !state.hidden.has(v));
+      c.addEventListener('click', () => {
+        setVendorVisible(v, c, state.hidden.has(v));
+        repaintList();
+      });
+      chips.appendChild(c);
+    }
   }
+  for (const c of chips.children) c.querySelector('.n').textContent = counts.get(c.dataset.vendor);
 }
 
 function fail(source, msg) {
@@ -473,15 +513,24 @@ function runChecks() {
       mismatch: `Sent while ${o.key} was denied, but its gcs ${o.gcs} claims consent was granted.`,
       ungated: `${{ meta: "Meta Pixel", tiktok: "TikTok Pixel" }[o.vendor] || o.vendor} does not read Google Consent Mode, so this hit went out while ${o.key} was denied.`,
     }[o.kind] || `Sent while ${o.key} was denied, ${o.gcs ? 'with an unrecognised gcs ' + o.gcs : 'without a consent signal'}.`;
-    put(e, 'consent', 'bad', CONSENT_TEXT[o.kind] || CONSENT_TEXT.unsigned, why);
+    // An update outranks any default that follows it, and a global default a regional one.
+    const set = ordered.slice(0, o.seq - 1).filter((x) => x.source === 'consent' && x.params?.[o.key] === 'denied');
+    const cause = set.findLast((x) => x.event !== 'consent_default') ?? set.findLast((x) => !x.params.region?.length) ?? set.at(-1);
+    put(e, 'consent', 'bad', CONSENT_TEXT[o.kind] || CONSENT_TEXT.unsigned, why, cause);
   }
   const paths = new Set();
   for (const e of state.events) {
-    const hits = maskedHits(e);
-    for (const h of hits) paths.add(h.path);
-    const kinds = [...new Set(hits.map((h) => KIND[h.kind] || h.kind))];
-    if (kinds.length) put(e, 'pii', 'warn', 'Masked in export: ' + kinds.join(', '),
-      `This payload carries a value that looks like ${kinds.join(', ')}. The export masks it; check whether the site should send it at all.`);
+    const byPath = new Map();
+    for (const h of maskedHits(e)) {
+      paths.add(h.path);
+      if (!byPath.has(h.path)) byPath.set(h.path, new Set());
+      byPath.get(h.path).add(KIND[h.kind] || h.kind);
+    }
+    if (!byPath.size) continue;
+    const first = byPath.keys().next().value;
+    const named = [...byPath].map(([p, kinds]) => `${p} (${[...kinds].join(', ')})`).join(', ');
+    put(e, 'pii', 'warn', 'Masked in export: ' + first + (byPath.size > 1 ? ` and ${byPath.size - 1} more` : ''),
+      `The export masks ${named}. Check whether the site should send it at all.`);
   }
   state.flags = flags;
   setCheck('dupe', c.dupes.length, 'warn');
@@ -752,7 +801,7 @@ $('rec').addEventListener('click', () => {
   $('rec').className = state.recording ? 'on' : 'off';
   $('rec').setAttribute('aria-pressed', String(state.recording));
   $('recLabel').textContent = state.recording ? 'Recording' : 'Paused';
-  $('rec').title = state.recording ? 'Pause recording' : 'Resume recording';
+  $('rec').title = state.recording ? 'Recording, click to pause' : 'Paused, click to resume';
 });
 
 const pop = $('apiConfirm');
@@ -793,6 +842,13 @@ $('clear').addEventListener('click', () => {
   runChecks();
   repaintList();
 });
+
+$('chips').addEventListener('wheel', (ev) => {
+  const chips = ev.currentTarget;
+  if (ev.ctrlKey || ev.deltaX || chips.scrollWidth <= chips.clientWidth) return;
+  chips.scrollLeft += ev.deltaY;
+  ev.preventDefault();
+}, { passive: false });
 
 $('filter').addEventListener('input', (ev) => {
   state.filter = ev.target.value.trim().toLowerCase();

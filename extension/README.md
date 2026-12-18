@@ -64,7 +64,8 @@ deliberate: this is a recorder you consciously run, not something always on.
 | **API context** | Off by default. Adds method, host, path, status and MIME type for non-static site requests. Request bodies and query strings are excluded. |
 | **Scenario** | Free text, written into the dump header. |
 | **Filter** | Substring match across event name, vendor, URL and parameters. |
-| Vendor chips | Click to show or hide a vendor. |
+| Vendor chips | Click to show or hide a vendor. Each chip shows how many events that vendor sent. |
+| **Captured / As exported** | In an expanded row with masked values: switch the JSON between the captured payload and the redacted export. Lines that differ are tinted. |
 | **Save .md** | The audit artifact. |
 | **.jsonl** | The machine-readable version of the same session. |
 
