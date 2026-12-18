@@ -1194,6 +1194,31 @@ t('a plus phone outside a form value is masked without re-encoding the string', 
   assert.equal(redactEvent({ raw: '[object Object]' }).event.raw, '[object Object]');
 });
 
+t('multipart bodies are masked by part name in raw and in parameters', () => {
+  const part = (name, value) => '------WebKitFormBoundaryabc\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + '\r\n';
+  const body = part('password', 'hunter2secret') + part('ud[em]', 'c0ffee') + part('note', 'hello') + '------WebKitFormBoundaryabc--\r\n';
+  const [e] = run('https://api2.amplitude.com/2/httpapi', 'POST', body);
+  assert.equal(e.vendor, 'unparsed');
+  const [out] = maskedSession(e, 'hunter2secret', 'c0ffee').events;
+  assert.ok(out.raw.includes('name="note"\r\n\r\nhello\r\n'));
+  maskedSession({ vendor: 'generic', event: 'lead', params: { body } }, 'hunter2secret');
+});
+
+t('multipart masking keeps inline masking outside part values and stays linear', () => {
+  const b = '------WebKitFormBoundaryabc';
+  const head = (name) => b + '\r\nContent-Disposition: form-data; name="' + name + '"';
+  for (const raw of [
+    head('note') + '\r\n\r\nwrite jane@example.com, +77011234567',
+    head('file') + '; filename="jane@example.com.pdf"\r\n\r\nx\r\n' + b + '--\r\n',
+    head('a') + '\r\n\r\nx\r\n' + b + '\r\nContent-Disposition: form-data; name=note\r\n\r\njane@example.com\r\n' + b + '--\r\n',
+    head('a') + '\r\n\r\nx\r\n' + b + '--\r\ntrailer jane@example.com',
+  ]) maskedSession({ vendor: 'unparsed', event: '(x)', params: {}, raw }, 'jane@example.com');
+  maskedSession({ vendor: 'generic', event: 'lead', params: { note: '---- forwarded ----\nfrom name="Jane" jane@example.com +77011234567' } }, 'jane@example.com', '77011234567');
+  const started = Date.now();
+  redactEvent({ raw: head('html') + '\r\n\r\n' + '<input name="a">\r\n\r\n'.repeat(1000) + 'end' });
+  assert.ok(Date.now() - started < 2000, 'multipart redaction took ' + (Date.now() - started) + ' ms');
+});
+
 t('a JSON array inside a string keeps the rules of its field', () => {
   const params = { order_id: '["77011234567"]', app_version: '["131.0.6778.205"]', cid: '["77011234567"]' };
   assert.deepEqual(redactEvent({ params }).hits, []);

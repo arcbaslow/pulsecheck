@@ -138,8 +138,8 @@ or values under IP-like keys (`ip`, `ip_address`, `client_ip`, `remote_addr`,
 `redacted.invalid`. The panel retains up to 64 KB of each parser-error `raw`
 body. Redaction decodes JSON and forms and applies inline detection before
 the 4,096-character export clip. If a JSON body with keys cannot be decoded, the
-export replaces it with `[redacted]`. Standalone URL strings and multipart
-parts do not receive URL-aware handling in `raw`.
+export replaces it with `[redacted]`. Multipart bodies are masked part by part under each part's `name`.
+Standalone URL strings do not receive URL-aware handling in `raw`.
 
 Masking sets `redacted:true` on affected event lines. Detected PII locations
 are themselves an audit finding; PII in a URL is always high severity.

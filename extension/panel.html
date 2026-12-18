@@ -128,8 +128,8 @@
   }
   .field input::placeholder { color: var(--text-2); }
   .field input::-webkit-search-cancel-button { filter: grayscale(1); }
-  .scenario { flex: 1 1 200px; min-width: 120px; }
-  .search { flex: 0 1 240px; min-width: 120px; }
+  .scenario { flex: 1 1 120px; min-width: 120px; }
+  .search { flex: 1 1 120px; min-width: 120px; max-width: 240px; }
   .exports { display: flex; gap: 8px; align-items: center; margin-left: auto; flex: none; }
   #count { color: var(--text-2); font-variant-numeric: tabular-nums; margin-right: 2px; }
 
@@ -185,10 +185,11 @@
   #chips:empty { display: none; }
   .chip {
     height: 26px; padding: 0 10px 0 8px; border-radius: 8px; font-size: 12px; font-weight: 500;
-    border: 1px solid var(--line-strong); background: var(--bg); color: var(--text-2); gap: 6px;
+    border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); gap: 6px;
   }
   .chip i { width: 8px; height: 8px; border-radius: 2px; background: var(--ink); flex: none; }
-  .chip[aria-pressed="true"] { background: var(--blue-tint); border-color: var(--blue-tint); color: var(--text); }
+  .chip .n { font-family: var(--mono); font-weight: 400; font-variant-numeric: tabular-nums; color: var(--text-2); }
+  .chip[aria-pressed="false"], .chip[aria-pressed="false"] .n { color: var(--text-3); }
   .chip[aria-pressed="false"] i { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ink); }
 
   #err { display: flex; gap: 8px; align-items: center; padding: 7px 12px; background: var(--warn-tint); color: var(--warn); border-bottom: 1px solid var(--line); }
@@ -228,16 +229,24 @@
   .c[data-sev="note"] { color: var(--text-3); font-weight: 400; }
   .row.open .c[data-sev="note"], .row.open .p.muted { color: var(--text-2); }
   .detail {
-    grid-column: 2 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 14px;
+    grid-column: 2 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(200px, 280px); gap: 8px 14px;
     margin: 8px 0 6px; cursor: auto;
   }
+  .detail .payload { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .detail .views { display: flex; gap: 6px; }
+  .detail .views button { height: 26px; padding: 0 10px; border-color: transparent; background: transparent; color: var(--text-2); }
+  .detail .views button:hover { background: var(--surface-2); }
+  .detail .views button[aria-pressed="true"] { background: var(--bg); border-color: var(--line-strong); color: var(--text); }
   .detail pre {
     margin: 0; padding: 10px 12px; max-height: 360px; overflow: auto;
     background: var(--json); border: 1px solid var(--line); border-radius: 8px;
     font: 12px/1.55 var(--mono); white-space: pre-wrap; word-break: break-word; color: var(--text);
   }
-  .detail .why { margin: 0 0 8px; max-width: 46ch; color: var(--text); }
-  .detail .side { display: flex; flex-direction: column; align-items: flex-start; }
+  .detail pre > span { display: block; margin: 0 -12px; padding: 0 12px; }
+  .detail pre > .diff { background: var(--warn-tint); }
+  .detail .why { margin: 0 0 8px; max-width: 46ch; min-width: 0; overflow-wrap: anywhere; color: var(--text); }
+  .detail .refs { display: contents; }
+  .detail .side { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
 
   #empty { display: grid; place-content: center; gap: 6px; padding: 48px 16px; text-align: center; color: var(--text-2); }
   #empty b { color: var(--text); font-size: 14px; font-weight: 600; }
@@ -249,16 +258,34 @@
   }
   @media (max-width: 860px) {
     #overview { grid-template-columns: 1fr; }
-    #checks { flex-direction: row; flex-wrap: wrap; border-left: 0; border-top: 1px solid var(--line); }
-    .grid { grid-template-columns: 64px 96px minmax(110px, 200px) minmax(0, 1fr); }
-    .grid > :nth-child(4) { display: none; }
+    #checks { flex-direction: row; flex-wrap: wrap; justify-content: center; padding: 6px 4px; border-left: 0; border-top: 1px solid var(--line); }
+    .check { gap: 6px; padding: 0 6px; }
+    .legend { display: none; }
+    #chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+    .chip { flex: none; }
+    .grid { grid-template-columns: 64px 96px minmax(0, 1fr); }
+    .grid > :nth-child(4), #head > :nth-child(5) { display: none; }
+    .row > .c { grid-column: 2 / -1; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+    .row > .c:empty { display: none; }
     .page { padding-left: 92px; }
+    .detail { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr); }
+    .detail .side { display: contents; }
+    .detail .why { order: -1; margin: 0; }
+    .detail .side button { justify-self: start; }
+  }
+  @media (max-width: 639.98px) {
+    .exports { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
+    #count .unit { display: none; }
+    #bar { position: relative; }
+    .api { position: static; }
+    .pop { left: 10px; right: 10px; width: auto; max-width: 320px; }
+    #recLabel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   }
 </style>
 </head>
 <body>
   <header id="bar">
-    <button id="rec" class="on" aria-pressed="true" title="Pause recording"><span class="dot" aria-hidden="true"></span><span id="recLabel">Recording</span><span id="recTime" class="time">0:00</span></button>
+    <button id="rec" class="on" aria-pressed="true" title="Recording, click to pause"><span class="dot" aria-hidden="true"></span><span id="recLabel">Recording</span><span id="recTime" class="time">0:00</span></button>
     <button id="clear" class="ghost" title="Clear the session; vendor filters are kept">Clear</button>
     <span class="api">
       <button id="all" class="toggle" aria-pressed="false" aria-haspopup="dialog" title="Record method, host, path, status and MIME type for non-static site requests">API context</button>
