@@ -119,6 +119,22 @@ function redactInline(s, path, hits, key = '') {
 // Request bodies and parser fallbacks often arrive as strings. Decode the two
 // structured formats browsers commonly send so key-based rules (including IIN)
 // still apply. Preserve the original byte-for-byte when nothing is redacted.
+function redactMultipart(s, boundary, path, hits, urlDepth, context) {
+  let named = false;
+  const out = s.split(boundary).map((part) => {
+    const gap = /\r?\n\r?\n/.exec(part);
+    const name = gap && /name="([^"]+)"/.exec(part.slice(0, gap.index))?.[1];
+    if (!name) return redactInline(part, path, hits);
+    named = true;
+    const body = part.slice(gap.index + gap[0].length);
+    const tail = /\r?\n$/.exec(body)?.[0] ?? '';
+    const value = body.slice(0, body.length - tail.length);
+    return redactInline(part.slice(0, gap.index), path, hits) + gap[0] +
+      redactValue(name, value, path ? `${path}.${name}` : name, hits, urlDepth, context) + tail;
+  }).join(boundary);
+  return named ? out : null;
+}
+
 function redactEmbedded(s, path, hits, key = '', urlDepth = 0, context = {}) {
   const trimmed = s.trim();
 
@@ -135,6 +151,14 @@ function redactEmbedded(s, path, hits, key = '', urlDepth = 0, context = {}) {
         return '[redacted]';
       }
     }
+  }
+
+  const boundary = /^-{4,}[^\r\n]+/.exec(trimmed);
+  if (boundary) {
+    const before = hits.length;
+    const masked = redactMultipart(s, boundary[0], path, hits, urlDepth, context);
+    if (masked !== null) return masked;
+    hits.length = before;
   }
 
   if (trimmed.includes('=')) {

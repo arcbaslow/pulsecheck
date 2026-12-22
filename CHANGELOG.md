@@ -3,6 +3,17 @@
 Pulsecheck is now available on the
 [Chrome Web Store](https://chromewebstore.google.com/detail/pulsecheck-tracking-audit/fcdnmpffnfcbfhkokkfnilicjbpjdmnp).
 
+## Unreleased
+
+- Fit the panel to narrow DevTools docks: below 860px the table has three columns, the Check text moves to a second line and wraps, and an expanded row stacks the reason above the JSON. The page and the event list do not scroll sideways from 360px up; vendor chips stay on one line and scroll inside their band.
+- Keep the toolbar on one row from 960px; below 640px the record button shows the dot and timer only. Hide the bar-height legend below 860px.
+- Name the masked fields in the masked-field finding and its reason, and add a Captured / As exported switch above the JSON that tints the lines the export changes.
+- Draw vendor chips neutral when on and add each vendor's event count.
+- Add a Go to link from a consent finding to the consent command that denied the storage.
+- Show the event name and, for unparsed records, the raw body in the expanded JSON and in Copy redacted JSON.
+- Keep the API context confirmation inside the panel below 640px.
+- Mask multipart form bodies part by part under each part's name, in parameters and in unparsed `raw` bodies.
+
 ## 0.2.1 - 2026-12-18
 
 - Mask GA4 and Meta fields by their bare keys, including values in arrays, positional gtag set commands and JSON or forms inside retained fields.
