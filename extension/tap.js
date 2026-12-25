@@ -7,6 +7,9 @@
     return 'rearmed';
   }
 
+  // One token per installed tap. A route change keeps this closure, a reload
+  // creates a new one even at the same URL. Never export the token.
+  const documentId = window.crypto?.getRandomValues(new Uint32Array(4)).join('-');
   const buf = [];
   let dropped = 0;
   const RECORDING_LEASE_MS = 60000;
@@ -104,12 +107,22 @@
   };
 
   window.__pulsecheck = {
+    // Only the HAR timestamp crosses into the page. Compare names in the
+    // panel so no request URL from another frame is disclosed here.
+    resources: (start) => {
+      const origin = performance.timeOrigin;
+      if (!(start >= origin)) return null;
+      const names = performance.getEntriesByType('resource')
+        .filter(entry => Math.abs(origin + entry.startTime - start) < 2)
+        .map(entry => entry.name);
+      return { documentId, names };
+    },
     scan,
     renew,
     stop,
     drain: () => {
       renew();
-      const batch = { page: location.href, items: buf.splice(0, buf.length), dropped };
+      const batch = { documentId, page: location.href, items: buf.splice(0, buf.length), dropped };
       dropped = 0;
       return batch;
     },

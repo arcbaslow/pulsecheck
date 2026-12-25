@@ -65,7 +65,8 @@ chrome.devtools.network.onRequestFinished.addListener((entry) => {
     });
     const events = parse(req);
     if (events.length) {
-      for (const ev of events) add({ ...ev, source: 'network', ts });
+      const rows = events.map(ev => add({ ...ev, source: 'network', ts }));
+      if (Number.isFinite(start)) matchDocument(rows, start, entry.request.url);
     } else if (state.allRequests && !isStatic(req, entry)) {
       add({
         source: 'network',
@@ -82,9 +83,25 @@ chrome.devtools.network.onRequestFinished.addListener((entry) => {
   }
 });
 
+// HAR has a start time but no documented initiator document ID. Correlate
+// with a unique main-frame Resource Timing entry, never the current page URL.
+// Keep the hit even when evaluation fails or the timing buffer has rolled off.
+function matchDocument(rows, start, url) {
+  const session = state.events;
+  chrome.devtools.inspectedWindow.eval(
+    'window.__pulsecheck?.resources?.(' + start + ')',
+    (result, err) => {
+      if (err || session !== state.events || !Array.isArray(result?.names)) return;
+      if (result.names.filter(name => name === url).length !== 1) return;
+      for (const row of rows) row.documentId = result.documentId;
+      scheduleChecks();
+    },
+  );
+}
+
 chrome.devtools.network.onNavigated.addListener((url) => {
   state.page = url;
-  armedAt = 0; // a fresh document needs the tap now, throttle does not apply
+  armedAt = 0; // Re-arm promptly. A surviving tap keeps its identity.
   arm();
 });
 
@@ -130,6 +147,7 @@ function drain() {
           event: d.event,
           params: item.layer === 'dataLayer' ? d.params : { ...d.params, _layer: item.layer },
           ts: item.ts,
+          documentId: payload.documentId,
           page: item.page,
           historical: item.historical,
           truncated: item.truncated,
@@ -149,6 +167,7 @@ function add(ev) {
     vendor: ev.vendor,
     event: ev.event,
     params: ev.params || {},
+    documentId: ev.documentId,
     page: ev.page || state.page,
   };
   if (ev.transport) e.transport = ev.transport;
@@ -168,6 +187,7 @@ function add(ev) {
   paint();
   scheduleChecks();
   drawStrip();
+  return e;
 }
 
 const matches = (e) =>
@@ -236,7 +256,7 @@ function append(e) {
     const path = document.createElement('span');
     path.className = 'path';
     path.textContent = pageLabel(e.page);
-    path.title = pageLabel(e.page);
+    path.title = pageLabel(e.page) + ' · Network rows show the last inspected page observed by completion. The initiator may differ.';
     head.append(n, path);
     list.appendChild(head);
   }
@@ -334,7 +354,7 @@ function toggle(e, el, force) {
     box.className = 'detail';
     box.addEventListener('click', (ev) => ev.stopPropagation());
     const pre = document.createElement('pre');
-    const view = (x) => JSON.stringify({ source: x.source, transport: x.transport, event: x.event, url: x.url, page: x.page, params: x.params, raw: x.raw }, null, 2);
+    const view = (x) => JSON.stringify({ source: x.source, transport: x.transport, event: x.event, url: x.url, [x.source === 'network' ? 'lastObservedPageAtCompletion' : 'page']: x.page, params: x.params, raw: x.raw }, null, 2);
     const payload = document.createElement('div');
     payload.className = 'payload';
     if (maskedHits(e).length) {
@@ -514,7 +534,7 @@ function runChecks() {
       ungated: `${{ meta: "Meta Pixel", tiktok: "TikTok Pixel" }[o.vendor] || o.vendor} does not read Google Consent Mode, so this hit went out while ${o.key} was denied.`,
     }[o.kind] || `Sent while ${o.key} was denied, ${o.gcs ? 'with an unrecognised gcs ' + o.gcs : 'without a consent signal'}.`;
     // An update outranks any default that follows it, and a global default a regional one.
-    const set = ordered.slice(0, o.seq - 1).filter((x) => x.source === 'consent' && x.params?.[o.key] === 'denied');
+    const set = ordered.slice(0, o.seq - 1).filter((x) => x.documentId === e.documentId && x.source === 'consent' && x.params?.[o.key] === 'denied');
     const cause = set.findLast((x) => x.event !== 'consent_default') ?? set.findLast((x) => !x.params.region?.length) ?? set.at(-1);
     put(e, 'consent', 'bad', CONSENT_TEXT[o.kind] || CONSENT_TEXT.unsigned, why, cause);
   }

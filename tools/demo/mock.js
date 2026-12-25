@@ -8,6 +8,7 @@ const t0 = Date.now();
 const step = Number(q.get('step') || 600);
 const timeline = demoSession(t0);
 const listeners = { request: [], nav: [] };
+let currentUrl;
 let pending = [];
 let navigated = false;
 
@@ -21,11 +22,12 @@ window.chrome = {
     inspectedWindow: {
       eval(src, cb) {
         if (!cb) return;
+        if (src.includes('.resources?.(')) return cb({ documentId: 'demo', names: [currentUrl] });
         if (src.includes('location.href')) return cb(JSON.stringify({ href: cart, ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/142.0.0.0' }));
         if (src.includes('drain()')) {
           const items = pending;
           pending = [];
-          return cb(JSON.stringify({ page: navigated ? checkout : cart, dropped: 0, items }));
+          return cb(JSON.stringify({ documentId: 'demo', page: navigated ? checkout : cart, dropped: 0, items }));
         }
         cb(undefined);
       },
@@ -42,6 +44,7 @@ timeline.forEach((item, i) => setTimeout(() => {
     pending.push({ msg: item.msg, ts: t0 + item.dt, page: item.page, layer: 'dataLayer' });
     return;
   }
+  currentUrl = item.url;
   const entry = {
     startedDateTime: new Date(t0 + item.dt).toISOString(),
     request: { url: item.url, method: 'GET' },

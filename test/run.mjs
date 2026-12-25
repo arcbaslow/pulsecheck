@@ -593,8 +593,8 @@ t('consent stamps are redacted when redactEvent is called directly', () => {
 t('consent replay only stamps valid Consent Mode keys and keeps extra fields in redacted command params', () => {
   const params = { ad_storage: 'denied', analytics_storage: 'invalid', ad_user_data: 'granted', ad_personalization: 'denied', functionality_storage: 'granted', personalization_storage: 'denied', security_storage: 'granted', wait_for_update: 500, region: ['KZ'], email: 'user@mail.com', arbitrary: 'state' };
   const s = buildSession({ startedAt: 1, page: '', events: [
-    { seq: 1, ts: 1, source: 'consent', vendor: 'consent', event: 'consent_update', params },
-    { seq: 2, ts: 2, source: 'network', vendor: 'ga4', event: 'page_view', params: {} },
+    { documentId: 'same', seq: 1, ts: 1, source: 'consent', vendor: 'consent', event: 'consent_update', params },
+    { documentId: 'same', seq: 2, ts: 2, source: 'network', vendor: 'ga4', event: 'page_view', params: {} },
   ] });
   const { analytics_storage, email, arbitrary, ...expected } = params;
   assert.deepEqual(s.events[1].consent, expected);
@@ -622,7 +622,7 @@ for (const [name, defaults, state, kind, gcs, update] of [
     const events = defaults.map(params => ({ source: 'consent', vendor: 'consent', event: 'consent_default', params }));
     if (update) events.push({ source: 'consent', vendor: 'consent', event: 'consent_update', params: update });
     events.push({ source: 'network', vendor: 'ga4', event: 'purchase', params: { gcs: gcs || 'G101' } });
-    events.forEach((e, i) => { e.ts = e.seq = i + 1; });
+    events.forEach((e, i) => { e.documentId = 'same'; e.ts = e.seq = i + 1; });
     const session = buildSession({ events, startedAt: 0, page: '' });
     const rows = toJsonl(session).trim().split('\n').map(line => JSON.parse(line));
     const hit = rows.at(-1);
@@ -1244,9 +1244,9 @@ t('order and version fields keep phone-shaped ids but mask emails and plus phone
 
 t('Markdown separates expected cookieless pings from the three issue kinds', () => {
   const s = buildSession({ startedAt: 1, page: '', events: [
-    { ts: 1, source: 'consent', vendor: 'consent', event: 'consent_default', params: { analytics_storage: 'denied', ad_storage: 'denied' } },
-    ...['G100', 'G111', undefined].map((gcs, i) => ({ ts: 2 + i, source: 'network', vendor: 'ga4', event: 'login', params: { gcs } })),
-    { ts: 5, source: 'network', vendor: 'meta', event: 'Lead', params: {} },
+    { documentId: 'same', ts: 1, source: 'consent', vendor: 'consent', event: 'consent_default', params: { analytics_storage: 'denied', ad_storage: 'denied' } },
+    ...['G100', 'G111', undefined].map((gcs, i) => ({ documentId: 'same', ts: 2 + i, source: 'network', vendor: 'ga4', event: 'login', params: { gcs } })),
+    { documentId: 'same', ts: 5, source: 'network', vendor: 'meta', event: 'Lead', params: {} },
   ] });
   assert.deepEqual(s.checks.consent.map((o) => o.kind), ['cookieless', 'mismatch', 'unsigned', 'ungated']);
   assert.match(toMarkdown(s), /Consent observations: \*\*3\*\*.*cookieless pings: \*\*1\*\*/);
@@ -1379,10 +1379,46 @@ t('API-context event paths mask emails and secrets in both exports', () => {
   }
 });
 
+t('document replay isolates reloads, regional evidence and late completions', () => {
+  const command = (documentId, ts, action, value, extra = {}) => ({
+    documentId, ts, seq: ts, source: 'consent', vendor: 'consent', event: 'consent_' + action,
+    params: { analytics_storage: value, ...extra }, page: 'https://shop.test/',
+  });
+  const hit = (documentId, ts, page = 'https://shop.test/') => ({
+    documentId, ts, seq: ts, source: 'network', vendor: 'ga4', event: 'purchase', params: { gcs: 'G111' }, page,
+  });
+  const replay = events => {
+    const s = buildSession({ startedAt: 0, page: '', events });
+    assert.deepEqual(liveChecks(events).consent, s.checks.consent);
+    assert.ok(!toJsonl(s).includes('documentId'));
+    return s;
+  };
+  for (const [a, b] of [['granted', 'denied'], ['denied', 'granted']]) {
+    const first = command('A', 1, 'update', a, { ad_storage: a, wait_for_update: 500 });
+    const second = command('B', 3, 'default', b);
+    for (const prefix of [[], [first]]) {
+      const s = replay([...prefix, second, hit('B', 4)]);
+      assert.deepEqual(s.events.at(-1).consent, { analytics_storage: b });
+      assert.deepEqual(s.checks.consent.map(o => o.kind), b === 'denied' ? ['mismatch'] : []);
+    }
+    const s = replay([first, second, command('B', 5, 'update', a), hit('B', 6, 'https://shop.test/cart'), hit('A', 2)]);
+    assert.equal(s.events[1].consent.analytics_storage, a);
+    assert.equal(s.events[2].consent, undefined);
+    assert.equal(s.events.at(-1).consent.analytics_storage, a);
+  }
+  const regional = command('A', 1, 'default', 'denied', { region: ['CA'] });
+  const s = replay([regional, hit('A', 2), hit('B', 3), command(undefined, 4, 'update', 'denied'),
+    { ...hit(undefined, 5), consent: { analytics_storage: 'denied' } }, hit('', 6)]);
+  assert.deepEqual(s.checks.regionDependent.map(o => o.seq), [2]);
+  assert.deepEqual(s.checks.consent, []);
+  assert.ok(s.events.slice(2).every(e => !e.consent && !e.regionDependentConsent));
+  assert.equal(s.events.at(-1).params.gcs, 'G111');
+});
+
 t('live checks match the export checks', () => {
   const t0 = 1754812800000;
   const page = 'https://shop.example/cart';
-  const ev = (seq, dt, source, vendor, event, params) => ({ type: 'event', seq, ts: t0 + dt, source, vendor, event, params, page });
+  const ev = (seq, dt, source, vendor, event, params) => ({ documentId: 'same', type: 'event', seq, ts: t0 + dt, source, vendor, event, params, page });
   const events = [
     ev(1, 900, 'network', 'ga4', 'page_view', { tid: 'G-1', gcs: 'G100', dl: 'https://shop.example/cart?email=jane@example.com' }),
     ev(2, 0, 'consent', 'consent', 'consent_default', { ad_storage: 'denied', analytics_storage: 'denied' }),
@@ -1415,10 +1451,10 @@ const fixtureSession = () => {
     notes: 'заявка на кредит',
     userAgent: 'test',
     events: [
-      { type: 'event', seq: 1, ts: t0 + 100, source: 'consent', vendor: 'consent', event: 'consent_default', params: { ad_storage: 'denied', analytics_storage: 'granted' }, page: 'https://example.kz/loan' },
-      { type: 'event', seq: 2, ts: t0 + 900, source: 'network', transport: 'beacon', vendor: 'ga4', event: 'purchase', params: { value: 125000, currency: 'KZT', tid: 'G-ABC' }, url: 'https://sgtm.example.kz/g/collect?v=2', page: 'https://example.kz/loan', consent: { ad_storage: 'denied', analytics_storage: 'granted' } },
-      { type: 'event', seq: 3, ts: t0 + 1400, source: 'network', transport: 'pixel', vendor: 'ga4', event: 'purchase', params: { value: 125000, currency: 'KZT', tid: 'G-ABC' }, url: 'https://sgtm.example.kz/g/collect?v=2', page: 'https://example.kz/loan', consent: { ad_storage: 'denied', analytics_storage: 'granted' } },
-      { type: 'event', seq: 4, ts: t0 + 2000, source: 'network', transport: 'pixel', vendor: 'meta', event: 'Lead', params: { id: '1234567890123456', em: 'client@mail.ru' }, url: 'https://www.facebook.com/tr/', page: 'https://example.kz/thanks', consent: { ad_storage: 'denied', analytics_storage: 'granted' } },
+      { documentId: 'same', type: 'event', seq: 1, ts: t0 + 100, source: 'consent', vendor: 'consent', event: 'consent_default', params: { ad_storage: 'denied', analytics_storage: 'granted' }, page: 'https://example.kz/loan' },
+      { documentId: 'same', type: 'event', seq: 2, ts: t0 + 900, source: 'network', transport: 'beacon', vendor: 'ga4', event: 'purchase', params: { value: 125000, currency: 'KZT', tid: 'G-ABC' }, url: 'https://sgtm.example.kz/g/collect?v=2', page: 'https://example.kz/loan', consent: { ad_storage: 'denied', analytics_storage: 'granted' } },
+      { documentId: 'same', type: 'event', seq: 3, ts: t0 + 1400, source: 'network', transport: 'pixel', vendor: 'ga4', event: 'purchase', params: { value: 125000, currency: 'KZT', tid: 'G-ABC' }, url: 'https://sgtm.example.kz/g/collect?v=2', page: 'https://example.kz/loan', consent: { ad_storage: 'denied', analytics_storage: 'granted' } },
+      { documentId: 'same', type: 'event', seq: 4, ts: t0 + 2000, source: 'network', transport: 'pixel', vendor: 'meta', event: 'Lead', params: { id: '1234567890123456', em: 'client@mail.ru' }, url: 'https://www.facebook.com/tr/', page: 'https://example.kz/thanks', consent: { ad_storage: 'denied', analytics_storage: 'granted' } },
     ],
   });
 };
@@ -1448,8 +1484,8 @@ t('the ads sync ping is checked against ad_storage, not analytics_storage', () =
   const t0 = 1754812800000;
   const s = buildSession({
     startedAt: t0, page: 'https://x.kz/', events: [
-      { seq: 1, ts: t0, source: 'consent', vendor: 'consent', event: 'consent_default', params: { ad_storage: 'denied', analytics_storage: 'granted' }, page: 'https://x.kz/' },
-      { seq: 2, ts: t0 + 500, source: 'network', vendor: 'ga4', event: '(google_ads_sync)', params: { tid: 'G-A' }, page: 'https://x.kz/' },
+      { documentId: 'same', seq: 1, ts: t0, source: 'consent', vendor: 'consent', event: 'consent_default', params: { ad_storage: 'denied', analytics_storage: 'granted' }, page: 'https://x.kz/' },
+      { documentId: 'same', seq: 2, ts: t0 + 500, source: 'network', vendor: 'ga4', event: '(google_ads_sync)', params: { tid: 'G-A' }, page: 'https://x.kz/' },
     ],
   });
   assert.equal(s.checks.consent.length, 1);
@@ -1466,8 +1502,8 @@ for (const [vendor, gcs, kind] of [
 ]) {
   t(`consent observations: ${vendor} ${gcs || 'no gcs'} is ${kind || 'outside Consent Mode'}`, () => {
     const s = buildSession({ startedAt: 1, page: '', events: [
-      { seq: 1, ts: 1, source: 'consent', vendor: 'consent', event: 'consent_default', params: { ad_storage: 'denied', analytics_storage: 'denied' } },
-      { seq: 2, ts: 2, source: 'network', vendor, event: 'test', params: gcs ? { gcs } : {} },
+      { documentId: 'same', seq: 1, ts: 1, source: 'consent', vendor: 'consent', event: 'consent_default', params: { ad_storage: 'denied', analytics_storage: 'denied' } },
+      { documentId: 'same', seq: 2, ts: 2, source: 'network', vendor, event: 'test', params: gcs ? { gcs } : {} },
     ] });
     assert.equal(s.checks.consent.length, kind ? 1 : 0);
     if (kind) {
@@ -1483,8 +1519,8 @@ t('timeline is ordered by send time and renumbered, consent replayed over it', (
   const t0 = 1754812800000;
   const s = buildSession({
     startedAt: t0, page: 'https://x.kz/', events: [
-      { seq: 1, ts: t0 + 900, source: 'network', vendor: 'meta', event: 'Lead', params: { id: '1' }, page: 'https://x.kz/' },
-      { seq: 2, ts: t0 + 100, source: 'consent', vendor: 'consent', event: 'consent_default', params: { ad_storage: 'denied' }, page: 'https://x.kz/' },
+      { documentId: 'same', seq: 1, ts: t0 + 900, source: 'network', vendor: 'meta', event: 'Lead', params: { id: '1' }, page: 'https://x.kz/' },
+      { documentId: 'same', seq: 2, ts: t0 + 100, source: 'consent', vendor: 'consent', event: 'consent_default', params: { ad_storage: 'denied' }, page: 'https://x.kz/' },
     ],
   });
   assert.deepEqual(s.events.map((e) => e.event), ['consent_default', 'Lead'], 'sorted by ts');
@@ -1649,8 +1685,8 @@ t('the dump records whether request capture was on', () => {
 
 t('export records tap losses, clipping and historical consent without disturbing sequence order', () => {
   const s = buildSession({ startedAt: 1000, page: 'https://x.kz/', capture: { dropped: 7 }, events: [
-    { seq: 1, ts: 1200, source: 'network', vendor: 'ga4', event: 'page_view', params: { gcs: 'G100' }, historical: false, truncated: false },
-    { seq: 2, ts: 1000, source: 'consent', vendor: 'consent', event: 'consent_default', params: { analytics_storage: 'denied' }, historical: true, truncated: true },
+    { documentId: 'same', seq: 1, ts: 1200, source: 'network', vendor: 'ga4', event: 'page_view', params: { gcs: 'G100' }, historical: false, truncated: false },
+    { documentId: 'same', seq: 2, ts: 1000, source: 'consent', vendor: 'consent', event: 'consent_default', params: { analytics_storage: 'denied' }, historical: true, truncated: true },
   ] });
   assert.deepEqual(s.header.capture, { allRequests: false, dropped: 7, truncated: 1 });
   assert.deepEqual(s.events.map((e) => e.seq), [1, 2]);

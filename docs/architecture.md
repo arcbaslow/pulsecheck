@@ -44,9 +44,27 @@ outgrows what JSDoc can describe.
    Resuming an existing tap skips entries accumulated while stopped. If the page
    loaded while paused, resuming injects a fresh tap whose first scan records
    that page's existing dataLayer entries with the resume timestamp.
-3. **Consent**: derived in the panel from GCM `default`/`update` messages
-   seen in the dataLayer stream; current consent state is stamped onto every
-   subsequent event.
+3. **Consent**: replay defaults, regional alternatives and updates per tap
+   in timestamp order. The [main-frame evaluation](https://developer.chrome.com/docs/extensions/reference/api/devtools/inspectedWindow)
+   creates an in-memory token per tap installation. Re-arming a surviving
+   window preserves it across history changes. A fresh document gets a
+   new token even on same-URL reload. Navigation notifications prompt
+   re-arming only. No webNavigation permission is requested.
+   [DevTools network](https://developer.chrome.com/docs/extensions/reference/api/devtools/network)
+   delivers completed HAR entries without a guaranteed initiator document ID.
+   For parsed hits the panel sends only the numeric start time to the tap,
+   then compares the exact request URL locally against main-frame
+   [Resource Timing](https://www.w3.org/TR/resource-timing/) names near that
+   instant. Start must be at or after performance.timeOrigin and within
+   2 ms of one matching entry (allowing for millisecond timestamp rounding).
+   This is correlation, not proof of the initiating frame. Simultaneous
+   identical requests can collide. A late completion predating the active
+   document, missing tap or timestamp, ambiguous match, clock skew, a full
+   timing buffer or an export before the lookup returns can leave consent
+   unknown. Timing candidates are discarded. Clear detaches outstanding
+   lookups from the next audit. The page can modify MAIN-world evidence.
+   See Google's [per-page consent guidance](https://developers.google.com/tag-platform/security/guides/consent)
+   and [debugging guide](https://developers.google.com/tag-platform/security/guides/consent-debugging).
 4. **Export**: redaction pass -> `session.md` (the artifact you hand to an
    LLM: inventory, mechanical checks, full timeline) + `session.jsonl`
    (contract: docs/dump-format.md), saved via a blob download or copied to

@@ -2,12 +2,14 @@
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import assert from 'node:assert/strict';
 
 function setup() {
-  window.fixture = { now: 12000 };
+  window.fixture = { now: 12000, documentId: 'same',
+    url: 'https://www.google-analytics.com/g/collect?v=2&tid=G-TEST&en=purchase&gcs=G111&ep.transaction_id=ORDER' };
   Date.now = () => fixture.now;
   window.setInterval = (fn, ms) => { if (ms === 500) fixture.poll = fn; };
   window.chrome ??= {};
@@ -18,6 +20,10 @@ function setup() {
     },
     inspectedWindow: {
       eval(code, callback) {
+        if (code.includes('.resources?.(')) {
+          if (fixture.frame) return callback(fixture.frame.contentWindow.eval(code));
+          callback({ documentId: fixture.documentId, names: fixture.names || [fixture.url] });
+        }
         if (code.includes('__pulsecheck.drain()')) fixture.reply = callback;
       },
     },
@@ -31,10 +37,10 @@ async function scenario() {
   const check = (ok, message) => { if (!ok) throw new Error(message); };
   const hit = start => fixture.finish({
     startedDateTime: typeof start === 'number' ? new Date(start).toISOString() : start,
-    request: { method: 'GET', url: 'https://www.google-analytics.com/g/collect?v=2&tid=G-TEST&en=purchase&ep.transaction_id=ORDER' },
+    request: { method: 'GET', url: fixture.url },
   });
   const item = (ts, msg, historical = false) => ({ ts, msg, historical, layer: 'dataLayer' });
-  const reply = items => fixture.reply(JSON.stringify({ items, page: 'https://example.test/' }));
+  const reply = items => fixture.reply(JSON.stringify({ items, documentId: fixture.documentId, page: 'https://example.test/' }));
   const json = async () => {
     click('jsonl');
     return (await fixture.blob.text()).trim().split('\n').map(line => JSON.parse(line));
@@ -87,6 +93,66 @@ async function scenario() {
 
 }
 
+async function documents() {
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const frame = document.createElement('iframe');
+  const load = () => new Promise(resolve => { frame.onload = resolve; });
+  const ready = load();
+  frame.src = 'fixture.html';
+  document.body.append(frame);
+  await ready;
+  const tap = () => frame.contentWindow.__pulsecheck;
+  const drain = () => {
+    fixture.poll();
+    const batch = tap().drain();
+    fixture.reply(JSON.stringify(batch));
+    return batch.documentId;
+  };
+  const push = (action, value) => frame.contentWindow.dataLayer.push(['consent', action, { analytics_storage: value }]);
+  const hit = (ts, names = [fixture.url]) => {
+    fixture.names = names;
+    fixture.finish({ startedDateTime: new Date(ts).toISOString(), request: { method: 'GET', url: fixture.url } });
+  };
+  const read = async () => {
+    document.getElementById('jsonl').click();
+    return (await fixture.blob.text()).trim().split('\n').slice(1).map(line => JSON.parse(line));
+  };
+  const perf = frame.contentWindow.performance;
+  const resource = perf.getEntriesByType('resource').find(r => r.name.endsWith('/tap.js'));
+  check(resource && tap().resources(Math.ceil(perf.timeOrigin + resource.startTime)).names.includes(resource.name), 'local timing');
+  push('update', 'granted');
+  const a = drain();
+  const oldStart = frame.contentWindow.Date.now() + 1;
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const reload = load();
+  frame.contentWindow.location.reload();
+  await reload;
+  push('default', 'denied');
+  const b = drain();
+  check(a && b && a !== b, 'reload creates a new tap');
+  check(!tap().resources(oldStart), 'reject pre-document start');
+  fixture.frame = frame;
+  hit(oldStart); // A completed in B, with B's current page label
+  check(!(await read()).find(e => e.source === 'network').consent, 'late completion remains unknown');
+  fixture.frame = null;
+  fixture.documentId = b;
+  const ts = frame.contentWindow.Date.now() + 100;
+  hit(ts);
+  hit(ts + 1, []);
+  hit(ts + 2, [fixture.url, fixture.url]);
+  const rows = (await read()).filter(e => e.ts !== oldStart || e.source !== 'network');
+  check(rows[2].consent?.analytics_storage === 'denied' && !rows[3].consent && !rows[4].consent, 'reload and unknown');
+  await new Promise(resolve => setTimeout(resolve, 500));
+  check(document.getElementById('list').textContent.includes('Claims consent that was denied'), 'live mismatch');
+  document.getElementById('md').click();
+  check((await fixture.blob.text()).includes('claims consent the page did not grant'), 'Markdown mismatch');
+  push('update', 'granted');
+  frame.contentWindow.history.pushState({}, '', '#checkout');
+  check(drain() === b, 'route keeps tap');
+  hit(frame.contentWindow.Date.now() + 200);
+  check((await read()).at(-1).consent?.analytics_storage === 'granted', 'SPA update');
+}
+
 async function layout() {
   const check = (ok, message) => { if (!ok) throw new Error(message); };
   const narrow = location.hash === '#narrow';
@@ -121,11 +187,20 @@ async function layout() {
   fits('long path open');
 }
 
-function run(name, test, extra = [], hash = '') {
+async function run(name, test, extra = [], hash = '') {
   const dir = mkdtempSync(join(tmpdir(), 'pulsecheck-panel-'));
+  const ext = join(dir, 'extension');
+  // file: pages can lack Resource Timing entries. Serve only the test files.
+  const server = createServer((req, res) => {
+    if (!/^\/(fixture\.html|panel\.html|[a-z]+\.js)$/.test(req.url)) return res.writeHead(404).end();
+    try {
+      const file = readFileSync(join(ext, req.url.slice(1)));
+      res.writeHead(200, { 'Content-Type': req.url.endsWith('.js') ? 'text/javascript' : 'text/html' }).end(file);
+    } catch { res.writeHead(404).end(); }
+  });
   try {
-    const ext = join(dir, 'extension');
     cpSync(new URL('../extension/', import.meta.url), ext, { recursive: true });
+    writeFileSync(join(ext, 'fixture.html'), '<script>window.dataLayer=[]</script><script src="tap.js"></script>');
     const panel = join(ext, 'panel.html');
     const script = '<script type="module" src="panel.js"></script>';
     const html = readFileSync(panel, 'utf8');
@@ -136,19 +211,22 @@ function run(name, test, extra = [], hash = '') {
         try { await (${test})(); document.body.dataset.result = 'passed'; }
         catch (err) { document.body.dataset.result = err.message; }
       </script>`));
-    const args = ['--headless', '--disable-gpu', '--disable-background-networking', '--allow-file-access-from-files',
-      '--user-data-dir=' + join(dir, 'profile'), '--virtual-time-budget=4000', ...extra, '--dump-dom', pathToFileURL(panel).href + hash];
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const url = 'http://127.0.0.1:' + server.address().port + '/panel.html';
+    const args = ['--headless', '--disable-gpu', '--disable-background-networking',
+      '--user-data-dir=' + join(dir, 'profile'), '--virtual-time-budget=4000', ...extra, '--dump-dom', url + hash];
     if (process.getuid?.() === 0) args.unshift('--no-sandbox');
-    const { stdout, stderr, status, error } = spawnSync(process.env.CHROME_BIN || 'google-chrome', args, { encoding: 'utf8', timeout: 30000 });
-    if (error) throw error;
-    assert.equal(status, 0, stderr);
+    const { stdout } = await promisify(execFile)(process.env.CHROME_BIN || 'google-chrome', args, { encoding: 'utf8', timeout: 30000 });
+
     assert.equal(stdout.match(/<body[^>]* data-result="([^"]*)"/)?.[1], 'passed', name);
     console.log(name + ' passed');
   } finally {
+    server.close();
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-run('Clear panel regression', scenario);
-run('Narrow panel', layout, ['--window-size=411,700'], '#narrow');
-run('Wide panel', layout, ['--window-size=1100,700']);
+await run('Document replay', documents);
+await run('Clear panel regression', scenario);
+await run('Narrow panel', layout, ['--window-size=411,700'], '#narrow');
+await run('Wide panel', layout, ['--window-size=1100,700']);
