@@ -31,15 +31,22 @@ function consentState(params = {}) {
 // A regional default is evidence about a possible location. Only stamp a
 // storage value when all observed possibilities, including the fallback, agree.
 function replayConsent(events) {
-  const known = {};
-  const fallback = {};
-  const regional = new Map();
-  const updated = new Set();
-  const dependent = new Set();
+  const documents = new Map();
   return [...events].sort((a, b) => a.ts - b.ts || a.seq - b.seq).map((e, i) => {
     const stamped = { ...e, seq: i + 1 };
     delete stamped.consent;
     delete stamped.regionDependentConsent;
+    // Capture-only evidence. Missing IDs never form a shared document.
+    delete stamped.documentId;
+    const id = e.documentId;
+    if (typeof id !== 'string' || !id) return stamped;
+    if (!documents.has(id)) {
+      if (e.source !== 'consent') return stamped;
+      documents.set(id, {
+        known: {}, fallback: {}, regional: new Map(), updated: new Set(), dependent: new Set(),
+      });
+    }
+    const { known, fallback, regional, updated, dependent } = documents.get(id);
     if (Object.keys(known).length) stamped.consent = { ...known };
     if (dependent.size) stamped.regionDependentConsent = [...dependent].sort();
     if (e.source !== 'consent') return stamped;
@@ -325,7 +332,7 @@ export function toMarkdown(session) {
   L.push('## Redaction', '');
   L.push('Pattern-based redaction masks detected emails, phones and IP addresses, plus values under recognised personal-identifier, person-name and secret keys in parameters, bodies, request URLs, page URLs and URL-valued parameters (including paths and fragments). IP detection applies to whole trimmed addresses or values under IP-like keys, excluding uafvl, uapv and keys containing version (conversion keys are not version keys). Every event name undergoes inline pattern detection; paths in METHOD /path names use the same segment rules as URL paths. Client ids and other audit identifiers are kept by design. Event names and page_name are not treated as person-name keys. Detection is incomplete; review before sharing. Scenario notes and the user-agent string are not redacted. Every number in this file is derivable from the timeline at the end of the document.', '');
 
-  L.push('## Timeline');
+  L.push('## Timeline', '', 'Network page labels show the last inspected page observed at completion. The initiator may differ. Missing consent means unknown.');
   let page = null;
   for (const e of events) {
     if (e.page !== page) {

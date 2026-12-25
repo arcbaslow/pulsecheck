@@ -31,6 +31,16 @@ sorts by `ts` (arrival order breaks ties), replays consent over the sorted
 timeline, and assigns `seq` last. File order, time order and `seq` order are
 therefore always identical, in both outputs. `seq` is what findings cite.
 
+Consent replay uses capture-only document tokens. Updates override defaults
+within one document, including SPA routes. Fresh documents start unknown
+even when reloading the same URL. Network matches require a unique matching
+resource name and start time in the inspected document (see [capture
+limits](architecture.md)). Missing evidence leaves the stamp absent and
+produces no inferred warning. Absence does not establish a grant. Original
+commands and hit signals such as gcs remain subject to normal redaction.
+Schema 1 is unchanged. Tokens and timing candidates are never exported.
+Page labels alone cannot reconstruct consent from an older dump.
+
 ## Session header (line 1)
 
 ```json
@@ -62,8 +72,8 @@ therefore always identical, in both outputs. `seq` is what findings cite.
 | `event` | string | vendor event name; dataLayer: value of `event` key or `(message)`; inline patterns are masked, and `METHOD /path` names also use URL path-segment rules |
 | `params` | object | flat-ish decoded params; vendor-native keys, not normalized |
 | `url` | string? | network only: context rows keep origin and path only; parsed hits can retain query and body parameters |
-| `page` | string | page URL at capture time (SPA navigations update it), redacted using the same URL rules as `url` and the session header's `page` |
-| `consent` | object? | GCM state stamped at send time, once consent capture is on |
+| `page` | string | for network rows, the last inspected page observed by completion, which may differ from the initiator. For tap rows, the page at observation. Redacted like `url` and the session header's `page` |
+| `consent` | object? | observed GCM state before this event in the matched document |
 | `redacted` | bool | true if the redaction pass masked anything in this line |
 | `raw` | string? | only for `vendor:"unparsed"` - body redacted before the 4 KB clip (4,096 characters) |
 | `regionDependentConsent` | string[]? | Consent keys whose effective default depends on an unknown region. These keys are omitted from `consent`. |
