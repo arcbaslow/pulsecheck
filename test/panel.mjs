@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import assert from 'node:assert/strict';
 
-function setup() {
+function setup(realClock) {
   window.fixture = { now: 12000, documentId: 'same',
     url: 'https://www.google-analytics.com/g/collect?v=2&tid=G-TEST&en=purchase&gcs=G111&ep.transaction_id=ORDER' };
   fixture.stage = stage => {
@@ -16,7 +16,9 @@ function setup() {
   };
   fixture.stage('setup');
   window.addEventListener('error', () => fixture.stage('script-error'));
-  Date.now = () => fixture.now;
+  // The real tap timestamps pushes in its own frame. A synthetic 1970
+  // panel start makes the timeline draw half a million hourly ticks per frame.
+  if (!realClock) Date.now = () => fixture.now;
   window.setInterval = (fn, ms) => { if (ms === 500) fixture.poll = fn; };
   window.chrome ??= {};
   chrome.devtools = {
@@ -122,7 +124,9 @@ async function documents() {
   };
   const read = async () => {
     document.getElementById('jsonl').click();
-    return (await fixture.blob.text()).trim().split('\n').slice(1).map(line => JSON.parse(line));
+    const [header, ...rows] = (await fixture.blob.text()).trim().split('\n').map(line => JSON.parse(line));
+    check(header.startedAt <= rows[0].ts && rows[0].ts - header.startedAt < 30000, 'panel and tap share a clock');
+    return rows;
   };
   const perf = frame.contentWindow.performance;
   const resource = perf.getEntriesByType('resource').find(r => r.name.endsWith('/tap.js'));
@@ -240,7 +244,7 @@ async function run(name, test, extra = [], hash = '') {
     const script = '<script type="module" src="panel.js"></script>';
     const html = readFileSync(panel, 'utf8');
     assert.ok(html.includes(script));
-    writeFileSync(panel, html.replace(script, () => `<img hidden src="/pending"><script>(${setup})()</script>
+    writeFileSync(panel, html.replace(script, () => `<img hidden src="/pending"><script>(${setup})(${test === documents})</script>
       ${script}
       <script type="module">
         fixture.stage('starting');
@@ -284,7 +288,7 @@ async function run(name, test, extra = [], hash = '') {
   }
 }
 
-await run('Clear panel regression', scenario);
 await run('Document replay', documents);
+await run('Clear panel regression', scenario);
 await run('Narrow panel', layout, ['--window-size=411,700'], '#narrow');
 await run('Wide panel', layout, ['--window-size=1100,700']);
