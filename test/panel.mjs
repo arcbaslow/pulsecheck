@@ -191,13 +191,24 @@ async function run(name, test, extra = [], hash = '') {
   const dir = mkdtempSync(join(tmpdir(), 'pulsecheck-panel-'));
   const ext = join(dir, 'extension');
   // file: pages can lack Resource Timing entries. Serve only the test files.
+  // Keep the load event (and --dump-dom) pending until the async scenario
+  // finishes. Real timers let Chrome load and reload the child frame without
+  // coupling its network requests to a virtual-time budget.
+  let finish;
+  const done = new Promise(resolve => { finish = resolve; });
   const server = createServer((req, res) => {
+    if (req.url === '/pending') return done.then(() => res.writeHead(204).end());
+    if (req.url === '/done' && req.method === 'POST') {
+      finish();
+      return res.writeHead(204).end();
+    }
     if (!/^\/(fixture\.html|panel\.html|[a-z]+\.js)$/.test(req.url)) return res.writeHead(404).end();
     try {
       const file = readFileSync(join(ext, req.url.slice(1)));
       res.writeHead(200, { 'Content-Type': req.url.endsWith('.js') ? 'text/javascript' : 'text/html' }).end(file);
     } catch { res.writeHead(404).end(); }
   });
+  let failure;
   try {
     cpSync(new URL('../extension/', import.meta.url), ext, { recursive: true });
     writeFileSync(join(ext, 'fixture.html'), '<script>window.dataLayer=[]</script><script src="tap.js"></script>');
@@ -205,24 +216,35 @@ async function run(name, test, extra = [], hash = '') {
     const script = '<script type="module" src="panel.js"></script>';
     const html = readFileSync(panel, 'utf8');
     assert.ok(html.includes(script));
-    writeFileSync(panel, html.replace(script, () => `<script>(${setup})()</script>
+    writeFileSync(panel, html.replace(script, () => `<img hidden src="/pending"><script>(${setup})()</script>
       ${script}
       <script type="module">
         try { await (${test})(); document.body.dataset.result = 'passed'; }
         catch (err) { document.body.dataset.result = err.message; }
+        finally { await fetch('/done', { method: 'POST' }); }
       </script>`));
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const url = 'http://127.0.0.1:' + server.address().port + '/panel.html';
     const args = ['--headless', '--disable-gpu', '--disable-background-networking',
-      '--user-data-dir=' + join(dir, 'profile'), '--virtual-time-budget=4000', ...extra, '--dump-dom', url + hash];
+      '--user-data-dir=' + join(dir, 'profile'), ...extra, '--dump-dom', url + hash];
     if (process.getuid?.() === 0) args.unshift('--no-sandbox');
     const { stdout } = await promisify(execFile)(process.env.CHROME_BIN || 'google-chrome', args, { encoding: 'utf8', timeout: 30000 });
 
     assert.equal(stdout.match(/<body[^>]* data-result="([^"]*)"/)?.[1], 'passed', name);
     console.log(name + ' passed');
+  } catch (err) {
+    failure = err;
+    throw err;
   } finally {
+    finish();
     server.close();
-    rmSync(dir, { recursive: true, force: true });
+    // Chrome helpers can finish writing the profile after the parent exits.
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (cleanup) {
+      if (failure) throw new AggregateError([failure, cleanup], name + ' and profile cleanup failed');
+      throw cleanup;
+    }
   }
 }
 
