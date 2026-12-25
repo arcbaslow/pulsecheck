@@ -143,8 +143,8 @@ async function documents() {
   check(a && b && a !== b, 'reload creates a new tap');
   check(!tap().resources(oldStart), 'reject pre-document start');
   fixture.frame = frame;
-  hit(oldStart);
-  fixture.stage('late-hit'); // A completed in B, with B's current page label
+  hit(oldStart); // A completed in B, with B's current page label
+  fixture.stage('late-hit');
   check(!(await read()).find(e => e.source === 'network').consent, 'late completion remains unknown');
   fixture.frame = null;
   fixture.stage('late-export');
@@ -213,12 +213,13 @@ async function run(name, test, extra = [], hash = '') {
   let finish;
   const done = new Promise(resolve => { finish = resolve; });
   const trace = [];
+  const mark = label => trace.push((Date.now() - started) + 'ms ' + label);
   const server = createServer((req, res) => {
     if (/^\/stage\/[a-z-]+\/[a-z]+$/.test(req.url)) {
-      trace.push(req.url);
+      mark(req.url);
       return res.writeHead(204).end();
     }
-    if (/^\/[a-z.]+$/.test(req.url)) trace.push(req.url);
+    if (/^\/[a-z.]+$/.test(req.url)) mark(req.url);
     if (req.url === '/pending') return done.then(() => res.writeHead(204).end());
     if (req.url === '/done' && req.method === 'POST') {
       finish();
@@ -255,7 +256,9 @@ async function run(name, test, extra = [], hash = '') {
     const browser = promisify(execFile)(process.env.CHROME_BIN || 'google-chrome', args, { encoding: 'utf8', timeout: 30000 });
 
     child = browser.child;
+    child.once('spawn', () => mark('spawn'));
     output = await browser;
+    mark('exit');
     assert.equal(output.stdout.match(/<body[^>]* data-result="([^"]*)"/)?.[1], 'passed', name);
     console.log(name + ' passed', trace.join(' '));
   } catch (err) {
@@ -281,7 +284,7 @@ async function run(name, test, extra = [], hash = '') {
   }
 }
 
-await run('Document replay', documents);
 await run('Clear panel regression', scenario);
+await run('Document replay', documents);
 await run('Narrow panel', layout, ['--window-size=411,700'], '#narrow');
 await run('Wide panel', layout, ['--window-size=1100,700']);
