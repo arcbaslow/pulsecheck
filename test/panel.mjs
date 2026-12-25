@@ -10,6 +10,12 @@ import assert from 'node:assert/strict';
 function setup() {
   window.fixture = { now: 12000, documentId: 'same',
     url: 'https://www.google-analytics.com/g/collect?v=2&tid=G-TEST&en=purchase&gcs=G111&ep.transaction_id=ORDER' };
+  fixture.stage = stage => {
+    document.body.dataset.stage = stage;
+    navigator.sendBeacon('/stage/' + stage + '/' + document.readyState);
+  };
+  fixture.stage('setup');
+  window.addEventListener('error', () => fixture.stage('script-error'));
   Date.now = () => fixture.now;
   window.setInterval = (fn, ms) => { if (ms === 500) fixture.poll = fn; };
   window.chrome ??= {};
@@ -101,6 +107,7 @@ async function documents() {
   frame.src = 'fixture.html';
   document.body.append(frame);
   await ready;
+  fixture.stage('loaded');
   const tap = () => frame.contentWindow.__pulsecheck;
   const drain = () => {
     fixture.poll();
@@ -122,24 +129,32 @@ async function documents() {
   check(resource && tap().resources(Math.ceil(perf.timeOrigin + resource.startTime)).names.includes(resource.name), 'local timing');
   push('update', 'granted');
   const a = drain();
+  fixture.stage('drained');
   const oldStart = frame.contentWindow.Date.now() + 1;
   await new Promise(resolve => setTimeout(resolve, 20));
   const reload = load();
   frame.contentWindow.location.reload();
+  fixture.stage('reloading');
   await reload;
+  fixture.stage('reloaded');
   push('default', 'denied');
   const b = drain();
+  fixture.stage('second-drain');
   check(a && b && a !== b, 'reload creates a new tap');
   check(!tap().resources(oldStart), 'reject pre-document start');
   fixture.frame = frame;
-  hit(oldStart); // A completed in B, with B's current page label
+  hit(oldStart);
+  fixture.stage('late-hit'); // A completed in B, with B's current page label
   check(!(await read()).find(e => e.source === 'network').consent, 'late completion remains unknown');
   fixture.frame = null;
+  fixture.stage('late-export');
   fixture.documentId = b;
   const ts = frame.contentWindow.Date.now() + 100;
   hit(ts);
   hit(ts + 1, []);
   hit(ts + 2, [fixture.url, fixture.url]);
+  fixture.stage('hits');
+  fixture.stage('export');
   const rows = (await read()).filter(e => e.ts !== oldStart || e.source !== 'network');
   check(rows[2].consent?.analytics_storage === 'denied' && !rows[3].consent && !rows[4].consent, 'reload and unknown');
   await new Promise(resolve => setTimeout(resolve, 500));
@@ -147,6 +162,7 @@ async function documents() {
   document.getElementById('md').click();
   check((await fixture.blob.text()).includes('claims consent the page did not grant'), 'Markdown mismatch');
   push('update', 'granted');
+  fixture.stage('spa');
   frame.contentWindow.history.pushState({}, '', '#checkout');
   check(drain() === b, 'route keeps tap');
   hit(frame.contentWindow.Date.now() + 200);
@@ -196,7 +212,13 @@ async function run(name, test, extra = [], hash = '') {
   // coupling its network requests to a virtual-time budget.
   let finish;
   const done = new Promise(resolve => { finish = resolve; });
+  const trace = [];
   const server = createServer((req, res) => {
+    if (/^\/stage\/[a-z-]+\/[a-z]+$/.test(req.url)) {
+      trace.push(req.url);
+      return res.writeHead(204).end();
+    }
+    if (/^\/[a-z.]+$/.test(req.url)) trace.push(req.url);
     if (req.url === '/pending') return done.then(() => res.writeHead(204).end());
     if (req.url === '/done' && req.method === 'POST') {
       finish();
@@ -208,7 +230,8 @@ async function run(name, test, extra = [], hash = '') {
       res.writeHead(200, { 'Content-Type': req.url.endsWith('.js') ? 'text/javascript' : 'text/html' }).end(file);
     } catch { res.writeHead(404).end(); }
   });
-  let failure;
+  let failure, child, output;
+  const started = Date.now();
   try {
     cpSync(new URL('../extension/', import.meta.url), ext, { recursive: true });
     writeFileSync(join(ext, 'fixture.html'), '<script>window.dataLayer=[]</script><script src="tap.js"></script>');
@@ -219,20 +242,30 @@ async function run(name, test, extra = [], hash = '') {
     writeFileSync(panel, html.replace(script, () => `<img hidden src="/pending"><script>(${setup})()</script>
       ${script}
       <script type="module">
+        fixture.stage('starting');
         try { await (${test})(); document.body.dataset.result = 'passed'; }
         catch (err) { document.body.dataset.result = err.message; }
-        finally { await fetch('/done', { method: 'POST' }); }
+        finally { fixture.stage('ending'); await fetch('/done', { method: 'POST' }); }
       </script>`));
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const url = 'http://127.0.0.1:' + server.address().port + '/panel.html';
     const args = ['--headless', '--disable-gpu', '--disable-background-networking',
       '--user-data-dir=' + join(dir, 'profile'), ...extra, '--dump-dom', url + hash];
     if (process.getuid?.() === 0) args.unshift('--no-sandbox');
-    const { stdout } = await promisify(execFile)(process.env.CHROME_BIN || 'google-chrome', args, { encoding: 'utf8', timeout: 30000 });
+    const browser = promisify(execFile)(process.env.CHROME_BIN || 'google-chrome', args, { encoding: 'utf8', timeout: 30000 });
 
-    assert.equal(stdout.match(/<body[^>]* data-result="([^"]*)"/)?.[1], 'passed', name);
-    console.log(name + ' passed');
+    child = browser.child;
+    output = await browser;
+    assert.equal(output.stdout.match(/<body[^>]* data-result="([^"]*)"/)?.[1], 'passed', name);
+    console.log(name + ' passed', trace.join(' '));
   } catch (err) {
+    const { stdout = '', stderr = '' } = output || err;
+    console.error(name, {
+      elapsed: Date.now() - started, trace, exit: child?.exitCode, signal: child?.signalCode, killed: child?.killed,
+      bytes: stdout.length, body: stdout.match(/<body[^>]*>/)?.[0]?.slice(0, 180),
+      errors: stderr.split('\n').filter(line => /ERROR|FATAL|WARNING/.test(line))
+        .map(line => line.replace(/(?:https?|file):\/\/\S+/g, '[url]').slice(0, 210)).slice(-10),
+    });
     failure = err;
     throw err;
   } finally {
