@@ -149,16 +149,15 @@ provided, compares observed events and parameters with the plan.
 flowchart LR
   A["Figma design"] -- "figma-taxonomy-gen" --> B["Tracking plan"]
   B --> C["GTM container"]
-  C -- "gtm-diff" --> D["Reviewed<br/>container change"]
-  D --> E["Live site"]
-  E -- "pulsecheck" --> F["Recorded session"]
-  F -- "analysis skill" --> G["Coverage vs plan"]
-  B -.-> G
+  C --> D["Live site"]
+  D -- "pulsecheck" --> E["Recorded session"]
+  E -- "analysis skill" --> F["Coverage vs plan"]
+  B -.-> F
   classDef here fill:#e8f5f0,stroke:#1D9E75,color:#17202a
-  class F here
+  class E here
 ```
 
-Each tool works on its own inputs and runs without the others. Give the analysis skill a plan from [figma-taxonomy-gen](https://github.com/arcbaslow/figma-taxonomy-gen) or a Markdown plan, and it reports planned events not seen in the session and seen events missing from the plan. [GTM Diff](https://github.com/arcbaslow/gtm-diff) reviews the container change before it reaches the site.
+Each tool works on its own inputs and runs without the others. Give the analysis skill a plan from [figma-taxonomy-gen](https://github.com/arcbaslow/figma-taxonomy-gen) or a Markdown plan, and it reports planned events not seen in the session and seen events missing from the plan.
 
 ## Development
 
