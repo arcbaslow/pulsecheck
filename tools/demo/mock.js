@@ -6,7 +6,7 @@ import { demoSession, cart, checkout, navigateAt } from './session.js';
 const q = new URLSearchParams(location.search);
 const t0 = Date.now();
 const step = Number(q.get('step') || 600);
-const timeline = demoSession(t0);
+const timeline = demoSession(t0, q.has('after'));
 const listeners = { request: [], nav: [] };
 let currentUrl;
 let pending = [];

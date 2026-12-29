@@ -4,7 +4,9 @@ export const navigateAt = 9800;
 
 const ga = (en, dl, extra) => `https://region1.google-analytics.com/g/collect?v=2&tid=G-DEMO123&gtm=45je5b10&cid=1789.4512&en=${en}&dl=${encodeURIComponent(dl)}&${extra}`;
 
-export function demoSession(t0) {
+// `after` is the same flow recorded after a release that broke a few things,
+// for trying Compare against a saved run of the default session.
+export function demoSession(t0, after = false) {
   const net = [
     [900, cart, ga('page_view', cart, 'gcs=G100&dt=Cart')],
     [1400, cart, 'https://www.facebook.com/tr/?id=1234567890123456&ev=PageView&dl=' + encodeURIComponent(cart)],
@@ -23,6 +25,14 @@ export function demoSession(t0) {
     [10100, checkout, ['consent', 'update', { analytics_storage: 'granted', ad_storage: 'granted', ad_user_data: 'granted' }]],
     [13900, checkout, { event: 'purchase', ecommerce: { transaction_id: 'A-1042', value: 129, currency: 'USD' }, user: { email: 'jane.doe@example.com' } }],
   ];
+  if (after) {
+    net.splice(net.findIndex(([, , url]) => url.includes('select_promotion')), 1);
+    const last = net.findLastIndex(([, , url]) => url.includes('en=purchase'));
+    net.splice(last, 1);
+    net[last - 1][2] = net[last - 1][2].replace('&cu=USD&epn.value=129', '&epn.value=116.1').replace('A-1042', 'A-1043');
+    net.find(([, , url]) => url.includes('InitiateCheckout'))[2] = net.find(([, , url]) => url.includes('InitiateCheckout'))[2].replace('&eid=evt-41', '');
+    net.push([12200, checkout, ga('add_payment_info', checkout, 'gcs=G111&cu=USD&epn.value=129&ep.payment_type=card')]);
+  }
   return [
     ...net.map(([dt, page, url]) => ({ dt, page, url })),
     ...layer.map(([dt, page, msg]) => ({ dt, page, msg })),

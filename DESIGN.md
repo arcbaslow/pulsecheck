@@ -291,7 +291,7 @@ Applied as `:root.dark` when `chrome.devtools.panels.themeName` is `dark`; the p
 
 Full-height flex column inside the DevTools frame. Bands from top: toolbar (`#bar`, 7px 10px padding, wraps), overview (pulse strip plus a 280px checks column), vendor chips, capture error banner, table header, scrolling event list. Each band ends with a 1px `line` border.
 
-- **Toolbar order:** record toggle, Clear, API context, scenario field (`flex: 1 1 120px`), filter field (`1 1 120px`, max 240px), then event count and export actions pushed right. Both fields shrink to 120px before anything wraps, so the toolbar is one row from 960px. Save .md is the only filled button.
+- **Toolbar order:** record toggle, Clear, API context, scenario field (`flex: 1 1 120px`), filter field (`1 1 120px`, max 240px), then event count, export actions and Compare pushed right. Both fields shrink to 120px before anything wraps; at 1080px and below they shrink to 108px, ghost buttons take 8px side padding and the count drops its unit, so the toolbar is one row from 960px. Save .md is the only filled button.
 - **Pulse strip:** 108px tall, 14px side padding, canvas drawn at device pixel ratio. Page labels at 14px from top, bars grow upward from a baseline 26px above the bottom, tick labels below, finding marks (4px squares) just under the baseline.
 - **Event table:** CSS grid, columns 74px time (right-aligned), 112px vendor, 140 to 240px event, flexible parameters, 150 to 220px check; 14px column gap and side padding. Page headers are sticky and indent to the event column (102px).
 - **Spacing rhythm:** 6, 8, 10, 12 and 14px. Controls are 30px tall; chips and checks 26px; rows at least 24px.
@@ -345,6 +345,11 @@ Quiet, flat, and dense.
 - **States:** hover `surface`; finding rows tinted from their severity; open row `blue-tint` with the detail view below.
 - **Detail:** JSON block (`json` fill, hairline, 8px corners, max 360px tall) beside a side column (200 to 280px) with the plain-language reason and ghost actions. Go to links jump to the paired duplicate or, for a consent finding, to the consent command that denied the storage (`Go to consent at +0.0s`).
 - **Payload view:** when an event has masked values, two 26px buttons above the JSON, Captured and As exported, with `aria-pressed`. The pressed one is a `bg` button with a `line-strong` border; the other is borderless `text-2`. Lines that differ between the two views carry a `warn-tint` band.
+
+### Comparison
+- **Band:** appears under the vendor chips once a baseline is loaded: Events / Comparison switch (same buttons as the payload view), baseline file name, four counts in the live check style, then ghost actions. Missing is `bad`, Changed is `warn`, Added and Unchanged stay neutral.
+- **Rows:** the event table grid with Difference in the last column. A missing event shows `-` for time. Unchanged events are hidden until their count is pressed.
+- **Detail:** a three-column table (parameter, baseline, this session) on `json` fill, beside the pairing sentence and a Show in Events link.
 
 ### Popover
 API context confirm: 320px, 12px corners, hairline border, popover shadow, 14px 600 title, `text-2` body, right-aligned ghost then primary action.

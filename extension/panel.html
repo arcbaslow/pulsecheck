@@ -74,6 +74,7 @@
   }
 
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { height: 100%; margin: 0; }
   body {
     display: flex; flex-direction: column;
@@ -204,7 +205,7 @@
     font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-2);
   }
   #head span:first-child { text-align: right; }
-  #list { flex: 1 1 auto; overflow: auto; padding-bottom: 24px; }
+  #list, #diffList { flex: 1 1 auto; overflow: auto; padding-bottom: 24px; }
   .page {
     position: sticky; top: 0; z-index: 2; display: flex; gap: 10px; align-items: baseline;
     padding: 8px 14px 6px 102px; background: var(--bg); border-bottom: 1px solid var(--line);
@@ -233,10 +234,10 @@
     margin: 8px 0 6px; cursor: auto;
   }
   .detail .payload { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-  .detail .views { display: flex; gap: 6px; }
-  .detail .views button { height: 26px; padding: 0 10px; border-color: transparent; background: transparent; color: var(--text-2); }
-  .detail .views button:hover { background: var(--surface-2); }
-  .detail .views button[aria-pressed="true"] { background: var(--bg); border-color: var(--line-strong); color: var(--text); }
+  .views { display: flex; gap: 6px; }
+  .views button { height: 26px; padding: 0 10px; border-color: transparent; background: transparent; color: var(--text-2); }
+  .views button:hover { background: var(--surface-2); }
+  .views button[aria-pressed="true"] { background: var(--bg); border-color: var(--line-strong); color: var(--text); }
   .detail pre {
     margin: 0; padding: 10px 12px; max-height: 360px; overflow: auto;
     background: var(--json); border: 1px solid var(--line); border-radius: 8px;
@@ -248,13 +249,32 @@
   .detail .refs { display: contents; }
   .detail .side { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
 
-  #empty { display: grid; place-content: center; gap: 6px; padding: 48px 16px; text-align: center; color: var(--text-2); }
-  #empty b { color: var(--text); font-size: 14px; font-weight: 600; }
-  #empty p { margin: 0; max-width: 56ch; }
+  #diff { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 5px 10px; border-bottom: 1px solid var(--line); }
+  #diff button.ghost { height: 26px; padding: 0 8px; }
+  #diffName { flex: 1 1 160px; min-width: 0; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #diffName b { font-weight: 500; color: var(--text); }
+  #diffCounts, #diffActions { display: flex; flex-wrap: wrap; }
+  #diffCounts .check { gap: 6px; padding: 0 6px; }
+  #diffNotes { padding: 6px 14px; color: var(--text-2); background: var(--surface); border-bottom: 1px solid var(--line); }
+  #diffNotes p { margin: 0; max-width: 100ch; }
+  .changes { border: 1px solid var(--line); border-radius: 8px; background: var(--json); max-height: 360px; overflow: auto; }
+  .changes table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  .changes th { padding: 5px 12px; text-align: left; font-size: 12px; font-weight: 500; color: var(--text-2); }
+  .changes td { padding: 4px 12px; border-top: 1px solid var(--line); vertical-align: top; font: 12px/1.55 var(--mono); overflow-wrap: anywhere; }
+  .changes td.none { font-family: var(--sans); color: var(--text-2); }
+
+  .hint { display: grid; place-content: center; gap: 6px; padding: 48px 16px; text-align: center; color: var(--text-2); }
+  .hint b { color: var(--text); font-size: 14px; font-weight: 600; }
+  .hint p { margin: 0; max-width: 56ch; }
 
   @media (prefers-reduced-motion: reduce) {
     .check .num.roll span { animation: none; }
     button, .field { transition: none; }
+  }
+  @media (max-width: 1080px) {
+    #count .unit { display: none; }
+    #bar > .ghost, .exports .ghost { padding: 0 8px; }
+    .scenario, .search { flex-basis: 108px; min-width: 108px; }
   }
   @media (max-width: 860px) {
     #overview { grid-template-columns: 1fr; }
@@ -275,7 +295,6 @@
   }
   @media (max-width: 639.98px) {
     .exports { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
-    #count .unit { display: none; }
     #bar { position: relative; }
     .api { position: static; }
     .pop { left: 10px; right: 10px; width: auto; max-width: 320px; }
@@ -305,6 +324,8 @@
       <button id="copy" class="ghost" title="Whole session; the filter is not applied">Copy .md</button>
       <button id="md" class="primary" title="Whole session; the filter is not applied">Save .md</button>
       <button id="jsonl" class="ghost" title="Whole session; the filter is not applied">Save .jsonl</button>
+      <button id="compare" class="ghost" title="Compare this session with one saved earlier as .jsonl">Compare</button>
+      <input id="baseline" type="file" accept=".jsonl" aria-label="Baseline .jsonl file" hidden>
     </span>
   </header>
   <section id="overview">
@@ -318,12 +339,25 @@
   </section>
   <div id="chips" role="group" aria-label="Vendors"></div>
   <div id="err" role="status"></div>
-  <div id="head" class="grid" aria-hidden="true"><span>Time</span><span>Vendor</span><span>Event</span><span>Parameters</span><span>Check</span></div>
-  <div id="list"><div id="empty">
+  <section id="diff" aria-label="Comparison with a baseline" hidden>
+    <div class="views" role="group" aria-label="View"><button id="viewEvents" type="button" aria-pressed="false">Events</button><button id="viewDiff" type="button" aria-pressed="true">Comparison</button></div>
+    <span id="diffName"></span>
+    <div id="diffCounts" role="group" aria-label="Differences">
+      <button class="check" data-diff="missing" aria-pressed="false" title="In the baseline, not in this session"><span class="num"><span>0</span></span><span class="lbl">Missing</span></button>
+      <button class="check" data-diff="added" aria-pressed="false" title="In this session, not in the baseline"><span class="num"><span>0</span></span><span class="lbl">Added</span></button>
+      <button class="check" data-diff="changed" aria-pressed="false" title="In both, with different parameters"><span class="num"><span>0</span></span><span class="lbl">Changed</span></button>
+      <button class="check" data-diff="same" aria-pressed="false" title="In both, with the same parameters; hidden until selected"><span class="num"><span>0</span></span><span class="lbl">Unchanged</span></button>
+    </div>
+    <div id="diffActions"><button id="diffSave" class="ghost" title="Whole comparison; the filter is not applied. Same redaction as Save .md">Save comparison .md</button><button id="diffClose" class="ghost" title="Remove the baseline; the recording is kept">Remove</button></div>
+  </section>
+  <div id="diffNotes" hidden></div>
+  <div id="head" class="grid" aria-hidden="true"><span>Time</span><span>Vendor</span><span>Event</span><span>Parameters</span><span id="headCheck">Check</span></div>
+  <div id="list"><div id="empty" class="hint">
     <b>Walk through the flow on the page</b>
     <p>Events appear here and on the strip above as they are sent. Reload the page to capture its startup requests; earlier dataLayer entries are recovered from a snapshot.</p>
     <p>Save before closing DevTools. The session stays in memory and nothing is sent off-device.</p>
   </div></div>
+  <div id="diffList" hidden></div>
   <script type="module" src="panel.js"></script>
 </body>
 </html>
