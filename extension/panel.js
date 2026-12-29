@@ -138,8 +138,9 @@ function drain() {
       if (state.dropped > 0) fail('buffer', state.dropped + ' dataLayer pushes dropped: the tap buffer was full');
       for (const item of payload.items) {
         // Historical snapshots have an observation time, not a known push time.
-        if (state.clearedAt !== null &&
-            (item.historical || !Number.isFinite(item.ts) || item.ts <= state.clearedAt)) continue;
+        // They are after Clear only when the whole document started after it.
+        const since = item.historical ? payload.startedAt : item.ts;
+        if (state.clearedAt !== null && !(since > state.clearedAt)) continue;
         const d = parseDataLayer(item.msg);
         add({
           source: d.source || 'datalayer',

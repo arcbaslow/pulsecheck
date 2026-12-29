@@ -99,6 +99,17 @@ async function scenario() {
   click('md');
   check((await fixture.blob.text()).includes('Region-dependent consent (effective region unknown): **1**'), 'regional Markdown');
 
+  fixture.now = 17000;
+  click('clear');
+  const snapshot = async (startedAt) => {
+    fixture.poll();
+    fixture.reply(JSON.stringify({ items: [item(17500, denied, true)], documentId: fixture.documentId, startedAt, page: 'https://example.test/' }));
+    return (await json()).length - 1;
+  };
+  check(await snapshot(16900) === 0, 'snapshot of a page loaded before Clear');
+  check(await snapshot(17000) === 0, 'snapshot of a page loaded in the Clear millisecond');
+  check(await snapshot(17100) === 1, 'snapshot of a page loaded after Clear');
+
 }
 
 async function documents() {

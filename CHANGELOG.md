@@ -14,6 +14,7 @@ Pulsecheck is now available on the
 - Keep the API context confirmation inside the panel below 640px.
 - Mask multipart form bodies part by part under each part's name, in parameters and in unparsed `raw` bodies.
 - Replay consent per page load: a fresh document no longer inherits consent commands from the previous one, and single-page route changes keep them. A network hit gets a consent state only when it matches one main-frame resource entry by URL and start time; otherwise its consent is left unknown and raises no finding.
+- Keep the early `dataLayer` pushes, including the consent default, of a page loaded after Clear.
 - Say in the timeline that network page labels show the last inspected page seen when the request completed, which may not be the page that sent it.
 
 ## 0.2.1 - 2026-12-18
