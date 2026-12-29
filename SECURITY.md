@@ -9,5 +9,5 @@ Include the affected version, a minimal sanitized reproduction and the expected
 behavior. Do not attach a real Pulsecheck dump unless every sensitive value has
 been removed.
 
-The current `0.1.x` line is alpha software. Security fixes are made on the latest
+The current `0.2.x` line is alpha software. Security fixes are made on the latest
 release rather than backported to older alpha builds.

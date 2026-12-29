@@ -3,7 +3,7 @@
 Pulsecheck is now available on the
 [Chrome Web Store](https://chromewebstore.google.com/detail/pulsecheck-tracking-audit/fcdnmpffnfcbfhkokkfnilicjbpjdmnp).
 
-## Unreleased
+## 0.2.2 - 2026-12-29
 
 - Fit the panel to narrow DevTools docks: below 860px the table has three columns, the Check text moves to a second line and wraps, and an expanded row stacks the reason above the JSON. The page and the event list do not scroll sideways from 360px up; vendor chips stay on one line and scroll inside their band.
 - Keep the toolbar on one row from 960px; below 640px the record button shows the dot and timer only. Hide the bar-height legend below 860px.
@@ -13,6 +13,11 @@ Pulsecheck is now available on the
 - Show the event name and, for unparsed records, the raw body in the expanded JSON and in Copy redacted JSON.
 - Keep the API context confirmation inside the panel below 640px.
 - Mask multipart form bodies part by part under each part's name, in parameters and in unparsed `raw` bodies.
+- Replay consent per page load: a fresh document no longer inherits consent commands from the previous one, and single-page route changes keep them. A network hit gets a consent state only when it matches one main-frame resource entry by URL and start time; otherwise its consent is left unknown and raises no finding.
+- Keep the early `dataLayer` pushes, including the consent default, of a page loaded after Clear.
+- Count a Metrica hit once when `/watch/<id>` redirects to `/watch/<id>/1`; both steps were listed and flagged as duplicates.
+- Leave out CORS preflights and TikTok's `events.js` script, which were listed as hits.
+- Say in the timeline that network page labels show the last inspected page seen when the request completed, which may not be the page that sent it.
 
 ## 0.2.1 - 2026-12-18
 

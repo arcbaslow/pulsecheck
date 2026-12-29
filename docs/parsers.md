@@ -63,6 +63,8 @@ is not a parser (emitted when extract throws, or a specific match decodes nothin
   semantics into ours. Collapsing them all to `hit` makes every pair look
   like a duplicate. `nohit=1` means Metrica is explicitly not counting the
   request: name it `nohit`, never `hit`.
+- Redirect: `/watch/<id>` can answer with a redirect to `/watch/<id>/1` on the
+  same host. The panel keeps the first request and skips the redirect target.
 
 ### amplitude
 - Match: amplitude.com or its subdomains (api2, api.eu, api.lab), path
@@ -75,7 +77,7 @@ is not a parser (emitted when extract throws, or a specific match decodes nothin
 
 ### tiktok
 - Match: host `analytics.tiktok.com`, path `/api/v2/pixel/track` or
-  `/i18n/pixel/events.js` events; body `event` + `pixel_code`.
+  `/api/v2/pixel/events`; the script `/i18n/pixel/events.js` is not a hit; body `event` + `pixel_code`.
 - Extract: `event`, `properties`, `pixel_code`, `event_id` (dedup).
 
 ### gads
