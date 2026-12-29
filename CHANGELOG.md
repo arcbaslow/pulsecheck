@@ -12,6 +12,7 @@ Pulsecheck is now available on the
 - Add a Go to link from a consent finding to the consent command that denied the storage.
 - Show the event name and, for unparsed records, the raw body in the expanded JSON and in Copy redacted JSON.
 - Keep the API context confirmation inside the panel below 640px.
+- Keep filtering fast in long sessions: at 5,000 events a filter keystroke reaches the screen in about 20 ms instead of about 190 ms, and the slowest one in about 30 ms instead of about 830 ms. Rows stay in place and are hidden, so expanded rows stay open while you filter. `node tools/bench-filter.mjs` repeats the measurement.
 - Mask multipart form bodies part by part under each part's name, in parameters and in unparsed `raw` bodies.
 - Replay consent per page load: a fresh document no longer inherits consent commands from the previous one, and single-page route changes keep them. A network hit gets a consent state only when it matches one main-frame resource entry by URL and start time; otherwise its consent is left unknown and raises no finding.
 - Keep the early `dataLayer` pushes, including the consent default, of a page loaded after Clear.
