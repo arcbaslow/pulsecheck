@@ -99,6 +99,22 @@ async function scenario() {
   click('md');
   check((await fixture.blob.text()).includes('Region-dependent consent (effective region unknown): **1**'), 'regional Markdown');
 
+  fixture.now = 16500;
+  click('clear');
+  const watch = (start, path, redirectURL = '') => fixture.finish({
+    startedDateTime: new Date(start).toISOString(),
+    request: { method: 'GET', url: 'https://mc.yandex.ru/watch/' + path },
+    response: { status: redirectURL ? 302 : 200, redirectURL },
+  });
+  const rows = async () => (await json()).slice(1).filter(e => e.vendor === 'metrica').map(e => e.url.split('/watch/')[1]);
+  watch(16400, '9?a=0', '/watch/9/1?a=0&redirnss=1');
+  watch(16501, '9/1?a=0&redirnss=1');
+  check((await rows()).length === 0, 'redirect of a hit sent before Clear');
+  watch(16510, '9?a=1', '/watch/9/1?a=1&redirnss=1');
+  watch(16511, '9/1?a=1&redirnss=1');
+  watch(16520, '9/1?a=2&redirnss=1');
+  check((await rows()).join() === '9?a=1,9/1?a=2&redirnss=1', 'Metrica redirect counts once');
+
   fixture.now = 17000;
   click('clear');
   const snapshot = async (startedAt) => {

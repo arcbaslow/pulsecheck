@@ -51,9 +51,24 @@ const isStatic = (req, entry) =>
   STATIC_URL.test(req.path) ||
   STATIC_MIME.test((entry.response && entry.response.content && entry.response.content.mimeType) || '');
 
+// Metrica answers /watch/<id> with a redirect to /watch/<id>/1 on the same
+// host. DevTools reports both steps; the first one is the hit.
+const metricaRedirects = new Set();
+function isMetricaRedirect(entry) {
+  const { url } = entry.request;
+  if (metricaRedirects.delete(url)) return true;
+  const location = entry.response?.redirectURL;
+  if (!location) return false;
+  const from = new URL(url);
+  const to = new URL(location, url);
+  if (/^mc\.(yandex|webvisor)\./.test(from.host) && to.host === from.host && /^\/watch\/\d+\/1$/.test(to.pathname)) metricaRedirects.add(to.href);
+  return false;
+}
+
 chrome.devtools.network.onRequestFinished.addListener((entry) => {
   if (!state.recording) return;
   try {
+    if (isMetricaRedirect(entry)) return;
     const start = typeof entry.startedDateTime === 'string' ? Date.parse(entry.startedDateTime) : NaN;
     if (state.clearedAt !== null && !(start > state.clearedAt)) return;
     const ts = Number.isFinite(start) ? start : Date.now();

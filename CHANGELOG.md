@@ -15,6 +15,8 @@ Pulsecheck is now available on the
 - Mask multipart form bodies part by part under each part's name, in parameters and in unparsed `raw` bodies.
 - Replay consent per page load: a fresh document no longer inherits consent commands from the previous one, and single-page route changes keep them. A network hit gets a consent state only when it matches one main-frame resource entry by URL and start time; otherwise its consent is left unknown and raises no finding.
 - Keep the early `dataLayer` pushes, including the consent default, of a page loaded after Clear.
+- Count a Metrica hit once when `/watch/<id>` redirects to `/watch/<id>/1`; both steps were listed and flagged as duplicates.
+- Leave out CORS preflights and TikTok's `events.js` script, which were listed as hits.
 - Say in the timeline that network page labels show the last inspected page seen when the request completed, which may not be the page that sent it.
 
 ## 0.2.1 - 2026-12-18
