@@ -47,8 +47,8 @@ Conservatively disclose these handled data types:
   before export; `api_key` is kept for the audit.
 - Financial and payment information - named card, CVV, IBAN and account-number
   fields are removed before export.
-- Location - IP addresses can appear in inspected payloads; detected ones are
-  masked before export.
+- Location - IP addresses, street addresses and postal codes can appear in
+  inspected payloads; detected ones are masked before export.
 - Web history - inspected page URLs and tracking-request URLs.
 - User activity - analytics events can describe actions on the inspected page.
 - Website content - request payloads and data-layer values.

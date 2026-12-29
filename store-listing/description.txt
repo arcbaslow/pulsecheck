@@ -15,6 +15,13 @@ Pulsecheck decodes requests from common web analytics, ad pixel and conversion t
 
 The Markdown export contains session context, vendor inventory, automatic checks and the complete numbered timeline. JSONL contains the same event list as schema v1 for scripts and comparison tools.
 
+What's new in 0.2.2:
+
+- more personal data is masked in exports, including hashed contact fields, street addresses, postal codes, dates of birth and multipart form bodies;
+- the panel fits narrow DevTools docks;
+- an expanded event can switch between the captured payload and what the export will contain; and
+- consent is tracked per page load, and shown as unknown when the evidence is missing.
+
 Recorded requests can contain personal data the inspected site sends, such as emails, phone numbers, user ids and IP addresses. Pulsecheck also records the page URL and reads your browser's user-agent string.
 
 Privacy:

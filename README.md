@@ -26,9 +26,8 @@ be behind `»`.
 
 ### Load unpacked for development
 
-There is no build step. Download and extract the
-[latest release](https://github.com/arcbaslow/pulsecheck/releases/latest), or
-clone the repository.
+There is no build step. Clone the repository, or download and extract the
+[current source](https://github.com/arcbaslow/pulsecheck/archive/refs/heads/main.zip).
 
 1. Open `chrome://extensions`.
 2. Enable **Developer mode**.

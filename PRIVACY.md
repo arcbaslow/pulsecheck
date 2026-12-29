@@ -1,8 +1,8 @@
 # Pulsecheck privacy policy
 
-Effective 6 November 2026. Applies to Pulsecheck 0.2.0 (alpha). The text for
-0.1.1 is kept at
-[tag v0.1.1](https://github.com/arcbaslow/pulsecheck/blob/v0.1.1/PRIVACY.md).
+Effective 29 December 2026. Applies to Pulsecheck 0.2.2 (alpha). Earlier texts:
+[0.2.0](https://github.com/arcbaslow/pulsecheck/blob/a613824/PRIVACY.md) and
+[0.1.1](https://github.com/arcbaslow/pulsecheck/blob/v0.1.1/PRIVACY.md).
 
 This policy forms part of the Goodlabs privacy policy published at
 <https://goodlabs.kz/privacy#pulsecheck>, which is the canonical version and
@@ -82,7 +82,8 @@ The panel display is not masked, as it shows the user their own session. The
 following are masked:
 
 - detected email addresses, telephone numbers and IPv4/IPv6 addresses in string
-  values in parameters, including JSON and form-encoded request bodies;
+  values in parameters, including JSON, form-encoded and multipart request
+  bodies;
   request URLs, page URLs and absolute HTTP(S) URL-valued parameters also have
   their authority, query parameters, path segments and fragments inspected;
 - values under keys denoting a person or a personal identifier, among them
@@ -91,18 +92,22 @@ following are masked:
   `ud[em]`, `ud[ph]`, `ud[fn]`, `ud[ln]`, `ud[db]`, `ud[ge]`, `ud[ct]`,
   `ud[st]`, `ud[zp]`, `ud[country]` and `ud[external_id]` with their `udff[...]`
   counterparts, which are masked while retaining their shape;
+- values under keys denoting a hashed contact field, a street address, a postal
+  code or a date of birth, among them `hashed_email`, `sha256_phone_number`,
+  `street`, `postal_code`, `zip` and `date_of_birth`, which are masked in the
+  same way;
 - values under keys denoting a secret, among them `password`, `api_secret`,
   `apiSecret`, `secret`, `token`,
   `authorization`, `cookie`, `card_number`, `cvv` and `iban`, which are
   replaced in full with `[redacted]`.
 
 URL-valued parameters receive URL-aware handling after parsing, including
-values in JSON and form-encoded bodies. Hosts detected as IP addresses or phone
+values in JSON, form-encoded and multipart bodies. Hosts detected as IP addresses or phone
 numbers are replaced with `redacted.invalid`.
-JSON and form values decoded from parser-error `raw` bodies receive the same
-URL-aware handling. Parser-error `raw` bodies receive JSON/form decoding and
-inline detection; standalone URL strings and
-multipart parts do not receive URL-aware handling.
+Parser-error `raw` bodies receive the same JSON, form and multipart decoding and
+the same URL-aware handling of the values inside them, followed by inline
+detection. A `raw` body that resembles JSON but cannot be decoded is replaced
+in full with `[redacted]`.
 
 IP detection applies only to whole trimmed address values or values under
 IP-like keys (`ip`, `ip_address`, `client_ip`, `remote_addr`, `x-forwarded-for`,

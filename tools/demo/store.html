@@ -58,10 +58,10 @@
     for (const item of demoSession(t0)) {
       const ts = t0 + item.dt;
       if (item.url) {
-        for (const ev of parse(toRequest({ url: item.url, method: 'GET', body: '', transport: 'beacon' }))) events.push({ type: 'event', seq: ++seq, ...ev, source: 'network', ts, page: item.page });
+        for (const ev of parse(toRequest({ url: item.url, method: 'GET', body: '', transport: 'beacon' }))) events.push({ type: 'event', seq: ++seq, ...ev, source: 'network', ts, page: item.page, documentId: 'demo' });
       } else {
         const d = parseDataLayer(item.msg);
-        events.push({ type: 'event', seq: ++seq, source: d.source || 'datalayer', vendor: d.source === 'consent' ? 'consent' : 'datalayer', event: d.event, params: d.params, ts, page: item.page });
+        events.push({ type: 'event', seq: ++seq, source: d.source || 'datalayer', vendor: d.source === 'consent' ? 'consent' : 'datalayer', event: d.event, params: d.params, ts, page: item.page, documentId: 'demo' });
       }
     }
     const s = buildSession({ startedAt: t0, page: cart, notes, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/142.0.0.0', events, capture: { allRequests: false, dropped: 0 } });
