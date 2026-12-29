@@ -12,6 +12,7 @@ Pulsecheck is now available on the
 - Add a Go to link from a consent finding to the consent command that denied the storage.
 - Show the event name and, for unparsed records, the raw body in the expanded JSON and in Copy redacted JSON.
 - Keep the API context confirmation inside the panel below 640px.
+- Keep filtering fast in long sessions: at 5,000 events a filter keystroke reaches the screen in about 20 ms instead of about 190 ms, and the slowest one in about 30 ms instead of about 830 ms. Rows stay in place and are hidden, so expanded rows stay open while you filter. `node tools/bench-filter.mjs` repeats the measurement.
 - Mask multipart form bodies part by part under each part's name, in parameters and in unparsed `raw` bodies.
 
 ## 0.2.1 - 2026-12-18

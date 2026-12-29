@@ -21,9 +21,12 @@ const state = {
   hidden: new Set(),
   focus: null,
   flags: new Map(),
-  rows: new Map(),
-  lastPage: null,
-  list: [],
+  rows: new Map(), // event -> row element, for every event; filtered rows are hidden
+  heads: new Map(), // first event of a page run -> page header element
+  list: [], // every event, in row order
+  head: null, // last page header
+  chunk: null, // last chunk of rows
+  lastPage: null, // page of the last visible row
   pageNo: new Map(),
   selected: null,
   asExported: false,
@@ -179,19 +182,26 @@ function add(ev) {
   if (!state.pageNo.has(e.page)) state.pageNo.set(e.page, state.pageNo.size + 1);
   // Consent stamping and final numbering happen in buildSession, over a
   // time-sorted timeline - `seq` here is only capture order for the UI.
-  if (visible(e)) {
-    const empty = $('empty');
-    if (empty) empty.remove();
-    append(e);
-  } else if (!state.shown) renderEmpty();
+  append(e);
+  renderEmpty();
   paint();
   scheduleChecks();
   drawStrip();
   return e;
 }
 
-const matches = (e) =>
-  !state.filter || (e.event + ' ' + e.vendor + ' ' + (e.url || '') + ' ' + JSON.stringify(e.params)).toLowerCase().includes(state.filter);
+// Built on the first filter that reaches the event, then reused per keystroke.
+const haystacks = new WeakMap();
+function haystack(e) {
+  let text = haystacks.get(e);
+  if (text === undefined) {
+    text = (e.event + ' ' + e.vendor + ' ' + (e.url || '') + ' ' + JSON.stringify(e.params)).toLowerCase();
+    haystacks.set(e, text);
+  }
+  return text;
+}
+
+const matches = (e) => !state.filter || haystack(e).includes(state.filter);
 
 const visible = (e) =>
   !state.hidden.has(e.vendor) && matches(e) &&
@@ -230,41 +240,152 @@ function pageLabel(url) {
 // so a late push is slotted in before newer rows of the same page; one that
 // lands on a page boundary rebuilds the list instead.
 function append(e) {
-  const shown = state.list;
-  let i = shown.length;
-  while (i > 0 && shown[i - 1].ts > e.ts) i--;
-  if (i < shown.length) {
-    const prev = shown[i - 1];
-    const next = shown[i];
+  const all = state.list;
+  let i = all.length;
+  while (i > 0 && all[i - 1].ts > e.ts) i--;
+  if (i < all.length) {
+    const prev = all[i - 1];
+    const next = all[i];
     if (next.page !== e.page || (prev && prev.page !== e.page)) {
       queueRepaint();
       return;
     }
-    const el = row(e);
-    state.rows.set(e, el);
-    list.insertBefore(el, state.rows.get(next));
-    shown.splice(i, 0, e);
+    const before = state.rows.get(next);
+    const el = rowFor(e);
+    before.parentNode.insertBefore(el, before);
+    if (state.heads.has(next)) {
+      state.heads.set(e, state.heads.get(next));
+      state.heads.delete(next);
+    }
+    all.splice(i, 0, e);
+    el.hidden = !visible(e);
+    if (el.hidden) return;
+    // Page headers can only change when this is the first visible row of its run.
+    if (before.hidden && (!prev || state.rows.get(prev).hidden)) return applyFilter();
     state.shown++;
+    sizeChunk(el.parentNode, el.parentNode.shown + 1);
     return;
   }
-  if (e.page !== state.lastPage) {
-    state.lastPage = e.page;
-    const head = document.createElement('div');
-    head.className = 'page';
-    const n = document.createElement('span');
-    n.textContent = 'Page ' + state.pageNo.get(e.page);
-    const path = document.createElement('span');
-    path.className = 'path';
-    path.textContent = pageLabel(e.page);
-    path.title = pageLabel(e.page) + ' · Network rows show the last inspected page observed by completion. The initiator may differ.';
-    head.append(n, path);
-    list.appendChild(head);
-  }
-  const el = row(e);
-  state.rows.set(e, el);
-  list.appendChild(el);
-  shown.push(e);
+  const el = place(list, e, all[i - 1]);
+  all.push(e);
+  el.hidden = !visible(e);
+  if (el.hidden) return;
   state.shown++;
+  sizeChunk(state.chunk, state.chunk.shown + 1);
+  if (e.page === state.lastPage) return;
+  state.lastPage = e.page;
+  state.head.hidden = false;
+}
+
+// Rows sit in chunks that `content-visibility` in panel.html keeps out of
+// style, layout and paint while off screen, so showing thousands of rows at
+// once costs a screenful. The rows stay in the DOM for Tab and find in page.
+const CHUNK_ROWS = 50;
+const ROW_HEIGHT = 26.4; // a closed one-line row; only sizes chunks that are off screen
+
+// Chrome keeps about 3,000px around the viewport rendered. When a filter widens,
+// the chunks in that band can regain hundreds of rows in a single frame, so the
+// growing ones beyond the next screen sit out that frame.
+const sittingOut = new Set();
+function sitOut(chunk, shown, top, view) {
+  if (shown <= chunk.shown) return;
+  if (top < view.bottom && top + shown * ROW_HEIGHT > view.top) return;
+  if (chunk.contains(document.activeElement)) return;
+  if (!sittingOut.size) requestAnimationFrame(() => setTimeout(() => {
+    for (const c of sittingOut) c.classList.remove('wait');
+    sittingOut.clear();
+  }));
+  sittingOut.add(chunk);
+  chunk.classList.add('wait');
+}
+
+function sizeChunk(chunk, shown) {
+  if (chunk.shown === shown) return;
+  chunk.shown = shown;
+  chunk.hidden = !shown;
+  chunk.style.containIntrinsicBlockSize = shown * ROW_HEIGHT + 'px';
+}
+
+function place(parent, e, prev) {
+  if (!prev || prev.page !== e.page) {
+    const head = pageHead(e);
+    state.heads.set(e, head);
+    state.head = head;
+    parent.append(head);
+    state.chunk = null;
+  }
+  if (!state.chunk || state.chunk.childElementCount >= CHUNK_ROWS) {
+    state.chunk = document.createElement('div');
+    state.chunk.className = 'chunk';
+    sizeChunk(state.chunk, 0);
+    parent.append(state.chunk);
+  }
+  const el = rowFor(e);
+  state.chunk.append(el);
+  return el;
+}
+
+function pageHead(e) {
+  const head = document.createElement('div');
+  head.className = 'page';
+  head.hidden = true;
+  const n = document.createElement('span');
+  n.textContent = 'Page ' + state.pageNo.get(e.page);
+  const path = document.createElement('span');
+  path.className = 'path';
+  path.textContent = pageLabel(e.page);
+  path.title = pageLabel(e.page) + ' · Network rows show the last inspected page observed by completion. The initiator may differ.';
+  head.append(n, path);
+  return head;
+}
+
+// Filtering only flips `hidden` on rows that change, so open rows, focus and
+// scroll position survive it. A page header shows when the first visible row
+// of its run is on another page than the visible row before it.
+function applyFilter() {
+  let head = null;
+  let chunk = null;
+  let inChunk = 0;
+  let top = 0; // estimated, from closed one-line rows
+  const view = { top: list.scrollTop - list.clientHeight, bottom: list.scrollTop + 2 * list.clientHeight };
+  const close = () => {
+    if (!chunk) return;
+    sitOut(chunk, inChunk, top, view);
+    sizeChunk(chunk, inChunk);
+    top += inChunk * ROW_HEIGHT;
+  };
+  state.shown = 0;
+  state.lastPage = null;
+  for (const e of state.list) {
+    const next = state.heads.get(e);
+    if (next) {
+      if (head) head.hidden = true;
+      head = next;
+    }
+    const el = state.rows.get(e);
+    if (el.parentNode !== chunk) {
+      close();
+      chunk = el.parentNode;
+      inChunk = 0;
+    }
+    const on = visible(e);
+    if (el.hidden === on) el.hidden = !on;
+    if (!on) continue;
+    state.shown++;
+    inChunk++;
+    if (head) head.hidden = e.page === state.lastPage;
+    head = null;
+    state.lastPage = e.page;
+  }
+  if (head) head.hidden = true;
+  close();
+}
+
+function refilter() {
+  applyFilter();
+  renderEmpty();
+  paint();
+  drawStrip();
 }
 
 let repaintQueued = false;
@@ -273,12 +394,17 @@ function queueRepaint() {
   repaintQueued = true;
   requestAnimationFrame(() => {
     repaintQueued = false;
-    repaintList(true);
+    rebuildList();
   });
 }
 
-// ponytail: one DOM row per event, no virtualization. A capture big enough to
-// hurt is a capture too big to audit by hand anyway - use the filter.
+// One DOM row per event, created once.
+function rowFor(e) {
+  let el = state.rows.get(e);
+  if (!el) state.rows.set(e, (el = row(e)));
+  return el;
+}
+
 function row(e) {
   const el = document.createElement('div');
   el.className = 'row grid';
@@ -409,29 +535,26 @@ function toggle(e, el, force) {
 }
 
 function renderEmpty() {
+  $('empty')?.remove();
   if (state.shown) return;
   const hint = emptyState.cloneNode(true);
   if (state.events.length) hint.replaceChildren(Object.assign(document.createElement('b'), { textContent: 'Nothing matches the current filters' }));
-  list.replaceChildren(hint);
+  list.prepend(hint);
 }
 
-function repaintList(keep) {
+// Needed only when row order changes: a late push on a page boundary, or Clear.
+function rebuildList() {
   const top = list.scrollTop;
-  const focused = [...state.rows].find(([, el]) => el === document.activeElement);
-  list.textContent = '';
-  state.shown = 0;
-  state.lastPage = null;
-  state.rows.clear();
-  state.list = [];
-  for (const e of [...state.events].sort((a, b) => a.ts - b.ts || a.seq - b.seq)) if (visible(e)) append(e);
-  if (state.selected && state.rows.has(state.selected)) toggle(state.selected, state.rows.get(state.selected), true);
-  renderEmpty();
-  paint();
-  drawStrip();
-  if (keep) {
-    list.scrollTop = top;
-    if (focused && state.rows.has(focused[0])) state.rows.get(focused[0]).focus({ preventScroll: true });
-  }
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  state.list = [...state.events].sort((a, b) => a.ts - b.ts || a.seq - b.seq);
+  state.heads.clear();
+  state.chunk = null;
+  const rows = document.createDocumentFragment();
+  state.list.forEach((e, i) => place(rows, e, state.list[i - 1]));
+  list.replaceChildren(rows);
+  refilter();
+  list.scrollTop = top;
+  if (focused?.isConnected) focused.focus({ preventScroll: true });
 }
 
 function setVendorVisible(vendor, chip, on) {
@@ -459,7 +582,7 @@ function paint() {
       setVendorVisible(v, c, !state.hidden.has(v));
       c.addEventListener('click', () => {
         setVendorVisible(v, c, state.hidden.has(v));
-        repaintList();
+        refilter();
       });
       chips.appendChild(c);
     }
@@ -557,8 +680,8 @@ function runChecks() {
   setCheck('consent', consent, 'bad');
   setCheck('pii', paths.size, 'warn');
   const key = state.focus ? state.events.filter(visible).map((e) => e.seq).join() : '';
-  if (state.focus && key !== focusKey) repaintList(true);
-  else for (const [e, el] of state.rows) paintFlags(e, el);
+  if (state.focus && key !== focusKey) refilter();
+  for (const [e, el] of state.rows) paintFlags(e, el);
   focusKey = key;
   drawStrip();
 }
@@ -582,7 +705,7 @@ for (const btn of document.querySelectorAll('.check')) {
   btn.addEventListener('click', () => {
     state.focus = state.focus === btn.dataset.check ? null : btn.dataset.check;
     for (const b of document.querySelectorAll('.check')) b.setAttribute('aria-pressed', String(b.dataset.check === state.focus));
-    repaintList();
+    refilter();
   });
 }
 
@@ -614,7 +737,11 @@ function draw() {
     canvas.height = Math.round(h * dpr);
   }
   const css = getComputedStyle(document.documentElement);
-  const col = (name) => css.getPropertyValue(name).trim();
+  const colors = new Map();
+  const col = (name) => {
+    if (!colors.has(name)) colors.set(name, css.getPropertyValue(name).trim());
+    return colors.get(name);
+  };
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
@@ -738,18 +865,17 @@ canvas.addEventListener('mousemove', (ev) => {
 });
 canvas.addEventListener('mouseleave', () => (tip.hidden = true));
 function reveal(e) {
-  let el = state.rows.get(e);
-  if (!el) {
+  const el = state.rows.get(e);
+  if (!el) return; // waiting for a queued rebuild
+  if (el.hidden) {
     state.filter = '';
     $('filter').value = '';
     state.focus = null;
     for (const b of document.querySelectorAll('.check')) b.setAttribute('aria-pressed', 'false');
     state.hidden.delete(e.vendor);
     $('chips').dataset.keys = '';
-    repaintList();
-    el = state.rows.get(e);
+    refilter();
   }
-  if (!el) return;
   toggle(e, el, true);
   el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   el.focus({ preventScroll: true });
@@ -852,6 +978,7 @@ $('clear').addEventListener('click', () => {
   state.dropped = 0;
   state.flags = new Map();
   state.pageNo = new Map();
+  state.rows.clear();
   state.selected = null;
   fail('buffer', '');
   state.startedAt = Date.now();
@@ -860,7 +987,7 @@ $('clear').addEventListener('click', () => {
   $('chips').dataset.keys = '';
   $('chips').textContent = '';
   runChecks();
-  repaintList();
+  rebuildList();
 });
 
 $('chips').addEventListener('wheel', (ev) => {
@@ -872,7 +999,7 @@ $('chips').addEventListener('wheel', (ev) => {
 
 $('filter').addEventListener('input', (ev) => {
   state.filter = ev.target.value.trim().toLowerCase();
-  repaintList();
+  refilter();
 });
 
 // --- boot --------------------------------------------------------------

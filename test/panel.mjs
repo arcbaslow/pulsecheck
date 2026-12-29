@@ -207,6 +207,84 @@ async function layout() {
   fits('long path open');
 }
 
+async function filtering() {
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const frame = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
+  const list = document.getElementById('list');
+  const push = (...items) => {
+    fixture.poll();
+    fixture.reply(JSON.stringify({ items: items.map(([ts, event, page]) =>
+      ({ ts, msg: { event }, layer: 'dataLayer', page: 'https://example.test/' + page })) }));
+  };
+  const type = value => {
+    const input = document.getElementById('filter');
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+  };
+  const shown = selector => [...list.querySelectorAll(selector)].filter(el => el.checkVisibility());
+  const events = () => shown('.row').map(r => r.querySelector('.e').textContent).join();
+  const pages = () => shown('.page').map(p => p.textContent).join();
+  const count = () => document.getElementById('count').textContent;
+
+  push([12100, 'alpha_1', 'a'], [12200, 'beta_1', 'b'], [12300, 'alpha_2', 'a']);
+  check(pages() === 'Page 1example.test/a,Page 2example.test/b,Page 1example.test/a', 'page runs ' + pages());
+  const [first, , third] = shown('.row');
+  first.click();
+  third.click();
+  type('alpha');
+  check(events() === 'alpha_1,alpha_2' && count() === '2 of 3 events', 'filtered rows ' + events());
+  check(pages() === 'Page 1example.test/a', 'runs of one page join when the page between is filtered out: ' + pages());
+  check(shown('.row')[0] === first && shown('.row.open .detail').length === 2, 'filtering keeps rows and their open state');
+
+  push([12400, 'beta_2', 'b'], [12500, 'alpha_3', 'b']);
+  check(events() === 'alpha_1,alpha_2,alpha_3' && count() === '3 of 5 events', 'live capture under a filter ' + events());
+  check(pages() === 'Page 1example.test/a,Page 2example.test/b', 'live page header ' + pages());
+  push([12450, 'alpha_late', 'b']);
+  check(events() === 'alpha_1,alpha_2,alpha_late,alpha_3', 'late push ' + events());
+  push([12150, 'alpha_edge', 'b']); // on a page boundary: rebuilds the list on the next frame
+  third.focus();
+  await frame();
+  await frame();
+  check(events() === 'alpha_1,alpha_edge,alpha_2,alpha_late,alpha_3', 'boundary push ' + events());
+  check(document.activeElement === third && third.classList.contains('open'), 'rebuild keeps focus and the open row');
+
+  type('beta_0'); // the first row of the session arrives late, then a new page run starts
+  push([12050, 'beta_0', 'a'], [12550, 'beta_0', 'c']);
+  check(events() === 'beta_0,beta_0' && pages() === 'Page 1example.test/a,Page 3example.test/c', 'late first row ' + events() + pages());
+
+  type('nothing');
+  check(!shown('.row').length && !shown('.page').length && list.textContent.includes('Nothing matches'), 'empty result');
+  push([12600, 'beta_3', 'c']);
+  check(list.querySelectorAll('#empty').length === 1, 'one empty hint');
+  type('');
+  check(events() === 'beta_0,alpha_1,alpha_edge,beta_1,alpha_2,beta_2,alpha_late,alpha_3,beta_0,beta_3' && count() === '10 events', 'cleared ' + events());
+  check(!list.querySelector('#empty'), 'hint removed');
+
+  push(...Array.from({ length: 400 }, (_, i) => [13000 + i, i % 8 ? 'gamma' : 'delta', 'c']));
+  const target = [...list.querySelectorAll('.row')].at(-150);
+  target.focus();
+  target.scrollIntoView({ block: 'center' });
+  await frame();
+  await frame();
+  const before = list.scrollTop;
+  for (const value of ['gamma', '']) {
+    type(value);
+    await frame();
+    await frame();
+    check(before > 1000 && Math.abs(list.scrollTop - before) < 2, 'scroll position ' + before + ' to ' + list.scrollTop);
+  }
+  check(document.activeElement === target, 'focus survives');
+  type('delta');
+  type('');
+  check(list.querySelector('.chunk.wait'), 'growing chunks off screen sit out a frame');
+  await frame();
+  await frame();
+  check(!list.querySelector('.chunk.wait'), 'and come back');
+
+  document.getElementById('clear').click();
+  check(!list.querySelector('.row, .page, .chunk') && list.querySelector('#empty'), 'Clear empties the list');
+}
+
 async function run(name, test, extra = [], hash = '') {
   const dir = mkdtempSync(join(tmpdir(), 'pulsecheck-panel-'));
   const ext = join(dir, 'extension');
@@ -290,5 +368,6 @@ async function run(name, test, extra = [], hash = '') {
 
 await run('Document replay', documents);
 await run('Clear panel regression', scenario);
+await run('Filtering', filtering);
 await run('Narrow panel', layout, ['--window-size=411,700'], '#narrow');
 await run('Wide panel', layout, ['--window-size=1100,700']);
