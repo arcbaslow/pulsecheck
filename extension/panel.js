@@ -15,6 +15,12 @@ const state = {
   dropped: 0,
   startedAt: Date.now(),
   clearedAt: null,
+  documentId: null,
+  // Documents whose consent record has a gap: `clearedDocs` from Clear, `gapDocs`
+  // from a pause or dropped pushes. A hit there is never called early.
+  clearedDocs: new Set(),
+  gapDocs: new Set(),
+  undo: null,
   page: '',
   userAgent: '',
   filter: '',
@@ -66,11 +72,18 @@ function isMetricaRedirect(entry) {
 }
 
 chrome.devtools.network.onRequestFinished.addListener((entry) => {
-  if (!state.recording) return;
+  if (state.recording) capture(entry);
+});
+
+function capture(entry, replayed) {
   try {
-    if (isMetricaRedirect(entry)) return;
+    // Undo replays an entry that already went through the redirect check.
+    if (!replayed && isMetricaRedirect(entry)) return;
     const start = typeof entry.startedDateTime === 'string' ? Date.parse(entry.startedDateTime) : NaN;
-    if (state.clearedAt !== null && !(start > state.clearedAt)) return;
+    if (state.clearedAt !== null && !(start > state.clearedAt)) {
+      state.undo?.late.push(() => capture(entry, true));
+      return;
+    }
     const ts = Number.isFinite(start) ? start : Date.now();
     const req = toRequest({
       url: entry.request.url,
@@ -96,17 +109,18 @@ chrome.devtools.network.onRequestFinished.addListener((entry) => {
   } catch (err) {
     fail('capture', 'Request capture failed: ' + err.message);
   }
-});
+}
 
 // HAR has a start time but no documented initiator document ID. Correlate
 // with a unique main-frame Resource Timing entry, never the current page URL.
+// The answer only touches the rows it was asked for, so one that returns after
+// Clear cannot reach the new session but is kept if Clear is undone.
 // Keep the hit even when evaluation fails or the timing buffer has rolled off.
 function matchDocument(rows, start, url) {
-  const session = state.events;
   chrome.devtools.inspectedWindow.eval(
     'window.__pulsecheck?.resources?.(' + start + ')',
     (result, err) => {
-      if (err || session !== state.events || !Array.isArray(result?.names)) return;
+      if (err || !Array.isArray(result?.names)) return;
       if (result.names.filter(name => name === url).length !== 1) return;
       for (const row of rows) row.documentId = result.documentId;
       scheduleChecks();
@@ -149,28 +163,37 @@ function drain() {
       let payload;
       try { payload = JSON.parse(res); } catch { return; }
       if (payload.page) state.page = payload.page;
+      state.documentId = payload.documentId;
+      // Clear may have removed the earlier commands of a document it cut in two.
+      if (state.clearedAt !== null && !(payload.startedAt > state.clearedAt)) state.clearedDocs.add(payload.documentId);
+      if (payload.dropped) state.gapDocs.add(payload.documentId);
       state.dropped += payload.dropped || 0;
       if (state.dropped > 0) fail('buffer', state.dropped + ' dataLayer pushes dropped: the tap buffer was full');
-      for (const item of payload.items) {
-        // Historical snapshots have an observation time, not a known push time.
-        // They are after Clear only when the whole document started after it.
-        const since = item.historical ? payload.startedAt : item.ts;
-        if (state.clearedAt !== null && !(since > state.clearedAt)) continue;
-        const d = parseDataLayer(item.msg);
-        add({
-          source: d.source || 'datalayer',
-          vendor: d.source === 'consent' ? 'consent' : 'datalayer',
-          event: d.event,
-          params: item.layer === 'dataLayer' ? d.params : { ...d.params, _layer: item.layer },
-          ts: item.ts,
-          documentId: payload.documentId,
-          page: item.page,
-          historical: item.historical,
-          truncated: item.truncated,
-        });
-      }
+      for (const item of payload.items) addPush(item, payload);
     },
   );
+}
+
+function addPush(item, payload) {
+  // Historical snapshots have an observation time, not a known push time.
+  // They are after Clear only when the whole document started after it.
+  const since = item.historical ? payload.startedAt : item.ts;
+  if (state.clearedAt !== null && !(since > state.clearedAt)) {
+    state.undo?.late.push(() => addPush(item, payload));
+    return;
+  }
+  const d = parseDataLayer(item.msg);
+  add({
+    source: d.source || 'datalayer',
+    vendor: d.source === 'consent' ? 'consent' : 'datalayer',
+    event: d.event,
+    params: item.layer === 'dataLayer' ? d.params : { ...d.params, _layer: item.layer },
+    ts: item.ts,
+    documentId: payload.documentId,
+    page: item.page,
+    historical: item.historical,
+    truncated: item.truncated,
+  });
 }
 
 // --- session -----------------------------------------------------------
@@ -499,6 +522,7 @@ const CONSENT_TEXT = {
   unsigned: 'Sent while consent denied',
   ungated: 'Sent while denied, not gated',
 };
+const UNGATED = { meta: 'Meta Pixel', tiktok: 'TikTok Pixel' };
 const KIND = { email: 'email', phone: 'phone', ip: 'IP address', secret: 'secret', national_id: 'national ID', name: 'name', identifier: 'identifier', unparsed: 'an undecodable body' };
 const masked = new WeakMap();
 
@@ -506,6 +530,8 @@ function maskedHits(e) {
   if (!masked.has(e)) masked.set(e, redactEvent(e).hits);
   return masked.get(e);
 }
+
+const partialDocuments = () => new Set([...state.clearedDocs, ...state.gapDocs]);
 
 let checkTimer = 0;
 let focusKey = '';
@@ -516,7 +542,7 @@ function scheduleChecks() {
 function runChecks() {
   checkTimer = 0;
   const ordered = [...state.events].sort((a, b) => a.ts - b.ts || a.seq - b.seq);
-  const c = liveChecks(state.events);
+  const c = liveChecks(state.events, partialDocuments());
   const flags = new Map();
   const put = (e, check, sev, text, why, ref) => {
     if (!e) return;
@@ -538,6 +564,13 @@ function runChecks() {
       `The effective region is unknown, so the captured defaults do not establish ${o.key} for this hit.`);
   }
   let consent = 0;
+  for (const o of c.early) {
+    const command = ordered[o.defaultSeq - 1];
+    if (!o.regionDependent) consent++;
+    put(ordered[o.seq - 1], 'consent', o.regionDependent ? 'note' : 'bad', 'Sent before consent default',
+      `Sent ${o.gap} ms before the page set its consent default, which denies ${o.key}${o.regionDependent ? ' in some regions; the effective region is unknown' : ''}. ` +
+      (UNGATED[o.vendor] ? `${UNGATED[o.vendor]} does not read Google Consent Mode.` : 'The default did not apply to this hit' + (o.gcs ? `, and its gcs is ${o.gcs}.` : '.')), command);
+  }
   for (const o of c.consent) {
     const e = ordered[o.seq - 1];
     if (o.kind === 'cookieless') {
@@ -547,7 +580,7 @@ function runChecks() {
     consent++;
     const why = {
       mismatch: `Sent while ${o.key} was denied, but its gcs ${o.gcs} claims consent was granted.`,
-      ungated: `${{ meta: "Meta Pixel", tiktok: "TikTok Pixel" }[o.vendor] || o.vendor} does not read Google Consent Mode, so this hit went out while ${o.key} was denied.`,
+      ungated: `${UNGATED[o.vendor] || o.vendor} does not read Google Consent Mode, so this hit went out while ${o.key} was denied.`,
     }[o.kind] || `Sent while ${o.key} was denied, ${o.gcs ? 'with an unrecognised gcs ' + o.gcs : 'without a consent signal'}.`;
     // An update outranks any default that follows it, and a global default a regional one.
     const set = ordered.slice(0, o.seq - 1).filter((x) => x.documentId === e.documentId && x.source === 'consent' && x.params?.[o.key] === 'denied');
@@ -786,6 +819,7 @@ function session() {
     userAgent: state.userAgent,
     events: state.events,
     capture: { allRequests: state.allRequests, dropped: state.dropped },
+    partialDocuments: partialDocuments(),
   });
 }
 
@@ -833,7 +867,10 @@ $('copy').addEventListener('click', async () => {
 $('rec').addEventListener('click', () => {
   state.recording = !state.recording;
   if (state.recording) drain();
-  else stopTap();
+  else {
+    if (state.documentId) state.gapDocs.add(state.documentId);
+    stopTap();
+  }
   $('rec').className = state.recording ? 'on' : 'off';
   $('rec').setAttribute('aria-pressed', String(state.recording));
   $('recLabel').textContent = state.recording ? 'Recording' : 'Paused';
@@ -862,21 +899,65 @@ pop.addEventListener('click', (ev) => ev.stopPropagation());
 document.addEventListener('click', () => closePop(false));
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closePop(true); });
 
-$('clear').addEventListener('click', () => {
-  state.events = [];
-  state.seq = 0;
-  state.dropped = 0;
+// Clear keeps the session it removed for UNDO_MS, in memory only. Undo puts it
+// back under whatever was captured since, as if Clear had not been clicked:
+// `late` holds captures that Clear left out because they started before it.
+const UNDO_MS = 60000;
+
+function dropUndo() {
+  clearTimeout(state.undo?.timer);
+  state.undo = null;
+  if ($('undoBar').contains(document.activeElement)) $('clear').focus();
+  $('undoText').textContent = '';
+  $('undoBar').hidden = true;
+}
+
+function resetView() {
   state.flags = new Map();
-  state.pageNo = new Map();
-  state.selected = null;
-  fail('buffer', '');
-  state.startedAt = Date.now();
-  state.clearedAt = state.startedAt;
+  fail('buffer', state.dropped > 0 ? state.dropped + ' dataLayer pushes dropped: the tap buffer was full' : '');
   elapsed();
   $('chips').dataset.keys = '';
   $('chips').textContent = '';
   runChecks();
   repaintList();
+}
+
+$('clear').addEventListener('click', (ev) => {
+  if (ev.detail > 1) return; // the second half of a double-click must not replace the undo copy
+  if (state.events.length) {
+    dropUndo();
+    const { events, seq, dropped, pageNo, selected, startedAt, clearedAt, clearedDocs } = state;
+    state.undo = { events, seq, dropped, pageNo, selected, startedAt, clearedAt, clearedDocs, late: [], timer: setTimeout(dropUndo, UNDO_MS) };
+    $('undoBar').hidden = false;
+    $('undoText').textContent = `Cleared ${events.length} ${events.length === 1 ? 'event' : 'events'}`;
+  }
+  state.events = [];
+  state.seq = 0;
+  state.dropped = 0;
+  state.pageNo = new Map();
+  state.selected = null;
+  state.startedAt = Date.now();
+  state.clearedAt = state.startedAt;
+  state.clearedDocs = new Set(state.clearedDocs);
+  if (state.documentId) state.clearedDocs.add(state.documentId);
+  resetView();
+});
+
+$('undo').addEventListener('click', () => {
+  const { late, timer, ...before } = state.undo;
+  const since = state.events;
+  const { dropped, selected } = state;
+  dropUndo();
+  Object.assign(state, before);
+  state.dropped += dropped;
+  state.selected = selected || before.selected;
+  for (const e of since) {
+    e.seq = ++state.seq;
+    state.events.push(e);
+    if (!state.pageNo.has(e.page)) state.pageNo.set(e.page, state.pageNo.size + 1);
+  }
+  for (const replay of late) replay();
+  resetView();
 });
 
 $('chips').addEventListener('wheel', (ev) => {

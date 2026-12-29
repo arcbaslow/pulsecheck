@@ -49,7 +49,11 @@ or a markdown plan).
      and `ungated` means Meta/TikTok fired despite denied ad storage.
      The legal reading is the skill's job, not a verdict in the file.
      Judge vendors outside Consent Mode (Metrica, Amplitude) from the timeline;
-     the file does not classify them. Also review hits before any default.
+     the file does not classify them.
+     `beforeConsentDefault` marks a hit that left `gap` ms before the page's
+     first default denied its storage: an ordering bug, so the default did not
+     apply to it. Absence proves nothing when the default is `historical` or
+     missing; review early hits by hand there.
    - **PII**: `redacted:true` lines - report field and location (already
      masked); PII in a URL = high severity always.
    - **Naming**: event names against snake_case `{object}_{action}`

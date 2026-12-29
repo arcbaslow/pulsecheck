@@ -61,8 +61,8 @@ outgrows what JSDoc can describe.
    identical requests can collide. A late completion predating the active
    document, missing tap or timestamp, ambiguous match, clock skew, a full
    timing buffer or an export before the lookup returns can leave consent
-   unknown. Timing candidates are discarded. Clear detaches outstanding
-   lookups from the next audit. The page can modify MAIN-world evidence.
+   unknown. Timing candidates are discarded. Clear leaves outstanding
+   lookups attached to the cleared rows only, never to the next audit. The page can modify MAIN-world evidence.
    See Google's [per-page consent guidance](https://developers.google.com/tag-platform/security/guides/consent)
    and [debugging guide](https://developers.google.com/tag-platform/security/guides/consent-debugging).
 4. **Export**: redaction pass -> `session.md` (the artifact you hand to an
