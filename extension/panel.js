@@ -57,15 +57,31 @@ const isStatic = (req, entry) =>
   STATIC_URL.test(req.path) ||
   STATIC_MIME.test((entry.response && entry.response.content && entry.response.content.mimeType) || '');
 
+// Metrica answers /watch/<id> with a redirect to /watch/<id>/1 on the same
+// host. DevTools reports both steps; the first one is the hit.
+const metricaRedirects = new Set();
+function isMetricaRedirect(entry) {
+  const { url } = entry.request;
+  if (metricaRedirects.delete(url)) return true;
+  const location = entry.response?.redirectURL;
+  if (!location) return false;
+  const from = new URL(url);
+  const to = new URL(location, url);
+  if (/^mc\.(yandex|webvisor)\./.test(from.host) && to.host === from.host && /^\/watch\/\d+\/1$/.test(to.pathname)) metricaRedirects.add(to.href);
+  return false;
+}
+
 chrome.devtools.network.onRequestFinished.addListener((entry) => {
   if (state.recording) capture(entry);
 });
 
-function capture(entry) {
+function capture(entry, replayed) {
   try {
+    // Undo replays an entry that already went through the redirect check.
+    if (!replayed && isMetricaRedirect(entry)) return;
     const start = typeof entry.startedDateTime === 'string' ? Date.parse(entry.startedDateTime) : NaN;
     if (state.clearedAt !== null && !(start > state.clearedAt)) {
-      state.undo?.late.push(() => capture(entry));
+      state.undo?.late.push(() => capture(entry, true));
       return;
     }
     const ts = Number.isFinite(start) ? start : Date.now();
@@ -148,20 +164,22 @@ function drain() {
       try { payload = JSON.parse(res); } catch { return; }
       if (payload.page) state.page = payload.page;
       state.documentId = payload.documentId;
+      // Clear may have removed the earlier commands of a document it cut in two.
+      if (state.clearedAt !== null && !(payload.startedAt > state.clearedAt)) state.clearedDocs.add(payload.documentId);
       if (payload.dropped) state.gapDocs.add(payload.documentId);
       state.dropped += payload.dropped || 0;
       if (state.dropped > 0) fail('buffer', state.dropped + ' dataLayer pushes dropped: the tap buffer was full');
-      for (const item of payload.items) addPush(item, payload.documentId);
+      for (const item of payload.items) addPush(item, payload);
     },
   );
 }
 
-function addPush(item, documentId) {
+function addPush(item, payload) {
   // Historical snapshots have an observation time, not a known push time.
-  if (state.clearedAt !== null &&
-      (item.historical || !Number.isFinite(item.ts) || item.ts <= state.clearedAt)) {
-    state.clearedDocs.add(documentId);
-    state.undo?.late.push(() => addPush(item, documentId));
+  // They are after Clear only when the whole document started after it.
+  const since = item.historical ? payload.startedAt : item.ts;
+  if (state.clearedAt !== null && !(since > state.clearedAt)) {
+    state.undo?.late.push(() => addPush(item, payload));
     return;
   }
   const d = parseDataLayer(item.msg);
@@ -171,7 +189,7 @@ function addPush(item, documentId) {
     event: d.event,
     params: item.layer === 'dataLayer' ? d.params : { ...d.params, _layer: item.layer },
     ts: item.ts,
-    documentId,
+    documentId: payload.documentId,
     page: item.page,
     historical: item.historical,
     truncated: item.truncated,

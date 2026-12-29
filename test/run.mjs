@@ -173,6 +173,17 @@ t('amplitude behind a proxy matches by body signature', () => {
   assert.equal(ev[0].vendor, 'amplitude');
 });
 
+t('tiktok pixel script is not an event', () => {
+  assert.equal(run('https://analytics.tiktok.com/i18n/pixel/events.js?sdkid=C1&lib=ttq').length, 0);
+  assert.equal(run('https://analytics.tiktok.com/api/v2/pixel/events/', 'POST', '{"event":"ViewContent"}')[0].event, 'ViewContent');
+});
+
+t('a CORS preflight is not a hit', () => {
+  for (const url of ['https://api2.amplitude.com/2/httpapi', 'https://site.example/g/collect?v=2&tid=G-X&en=purchase']) {
+    assert.equal(run(url, 'OPTIONS').length, 0, url);
+  }
+});
+
 t('tiktok pixel', () => {
   const body = JSON.stringify({ event: 'CompletePayment', pixel_code: 'C123', properties: { value: 1, currency: 'KZT' }, event_id: 'e1' });
   const [e] = run('https://analytics.tiktok.com/api/v2/pixel/track/', 'POST', body);

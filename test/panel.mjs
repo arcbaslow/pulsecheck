@@ -101,6 +101,33 @@ async function scenario() {
   click('md');
   check((await fixture.blob.text()).includes('Region-dependent consent (effective region unknown): **1**'), 'regional Markdown');
 
+  fixture.now = 16500;
+  click('clear');
+  const watch = (start, path, redirectURL = '') => fixture.finish({
+    startedDateTime: new Date(start).toISOString(),
+    request: { method: 'GET', url: 'https://mc.yandex.ru/watch/' + path },
+    response: { status: redirectURL ? 302 : 200, redirectURL },
+  });
+  const rows = async () => (await json()).slice(1).filter(e => e.vendor === 'metrica').map(e => e.url.split('/watch/')[1]);
+  watch(16400, '9?a=0', '/watch/9/1?a=0&redirnss=1');
+  watch(16501, '9/1?a=0&redirnss=1');
+  check((await rows()).length === 0, 'redirect of a hit sent before Clear');
+  watch(16510, '9?a=1', '/watch/9/1?a=1&redirnss=1');
+  watch(16511, '9/1?a=1&redirnss=1');
+  watch(16520, '9/1?a=2&redirnss=1');
+  check((await rows()).join() === '9?a=1,9/1?a=2&redirnss=1', 'Metrica redirect counts once');
+
+  fixture.now = 17000;
+  click('clear');
+  const snapshot = async (startedAt) => {
+    fixture.poll();
+    fixture.reply(JSON.stringify({ items: [item(17500, denied, true)], documentId: fixture.documentId, startedAt, page: 'https://example.test/' }));
+    return (await json()).length - 1;
+  };
+  check(await snapshot(16900) === 0, 'snapshot of a page loaded before Clear');
+  check(await snapshot(17000) === 0, 'snapshot of a page loaded in the Clear millisecond');
+  check(await snapshot(17100) === 1, 'snapshot of a page loaded after Clear');
+
 }
 
 async function undoClear() {
@@ -110,9 +137,10 @@ async function undoClear() {
     startedDateTime: new Date(start).toISOString(),
     request: { method: 'GET', url: fixture.url.replace('purchase', name).replace('ORDER', name) },
   });
-  const push = (ts, msg) => {
+  let startedAt = 12400;
+  const push = (ts, msg, historical = false) => {
     fixture.poll();
-    fixture.reply(JSON.stringify({ items: [{ ts, msg, layer: 'dataLayer' }], documentId: fixture.documentId, page: 'https://example.test/' }));
+    fixture.reply(JSON.stringify({ items: [{ ts, msg, historical, layer: 'dataLayer' }], startedAt, documentId: fixture.documentId, page: 'https://example.test/' }));
   };
   const denied = ['consent', 'default', { analytics_storage: 'denied' }];
   const num = () => document.querySelector('.check[data-check="consent"] .num').textContent;
@@ -164,6 +192,31 @@ async function undoClear() {
   await settle();
   check(document.querySelectorAll('#list .row').length === 5 && $('count').textContent === '5 events', 'rows restored');
   check(document.querySelector('#list .row.open .e').textContent === 'page_view', 'open row restored');
+
+  // Clear, then reload: the new page's snapshot is kept, the old page's is not,
+  // and Undo brings both back together with a redirected Metrica hit.
+  const watch = (start, path, redirectURL = '') => fixture.finish({
+    startedDateTime: new Date(start).toISOString(),
+    request: { method: 'GET', url: 'https://mc.yandex.ru/watch/' + path }, response: { status: 200, redirectURL },
+  });
+  fixture.now = 16000;
+  $('clear').click();
+  push(16010, { event: 'old_page' }, true);
+  watch(15990, '9?a=1', '/watch/9/1?a=1');
+  watch(16005, '9/1?a=1');
+  startedAt = 16100;
+  fixture.documentId = 'reloaded';
+  push(16200, { event: 'new_page' }, true);
+  hit(16250, 'early');
+  push(16300, denied);
+  check(names(await read()) === 'new_page,early,consent_default', 'after reload: ' + names(await read()));
+  await settle();
+  check(num() === '1', 'early hit on a page loaded after Clear: ' + num());
+  $('undo').click();
+  watch(16400, '9/1?a=1');
+  const all = await read();
+  check(all.length === 12 && all.some(e => e.event === 'old_page') && all.some(e => e.event === 'new_page'), 'undo after reload: ' + names(all));
+  check(all.filter(e => e.vendor === 'metrica').length === 2, 'replay leaves no stale redirect');
 
   $('clear').click();
   fixture.expire();

@@ -122,7 +122,7 @@
     stop,
     drain: () => {
       renew();
-      const batch = { documentId, page: location.href, items: buf.splice(0, buf.length), dropped };
+      const batch = { documentId, startedAt: window.performance?.timeOrigin, page: location.href, items: buf.splice(0, buf.length), dropped };
       dropped = 0;
       return batch;
     },

@@ -12,7 +12,7 @@
 | Pre-recording dataLayer entries | 2 (snapshot at panel open; their time is the snapshot time) |
 | Site requests (non-tracking) | NOT recorded - the "API context" toggle was off |
 | User agent | Chrome |
-| Dump schema | v1 (Pulsecheck 0.2.1) |
+| Dump schema | v1 (Pulsecheck 0.2.2) |
 
 Detection is incomplete; review before sharing. Scenario notes and the user-agent string are not redacted.
 
@@ -54,6 +54,8 @@ Detection is incomplete; review before sharing. Scenario notes and the user-agen
 Pattern-based redaction masks detected emails, phones and IP addresses, plus values under recognised personal-identifier, person-name and secret keys in parameters, bodies, request URLs, page URLs and URL-valued parameters (including paths and fragments). IP detection applies to whole trimmed addresses or values under IP-like keys, excluding uafvl, uapv and keys containing version. Every event name undergoes inline pattern detection; paths in METHOD /path names use the same segment rules as URL paths. Client ids and other audit identifiers are kept by design. Event names and page_name are not treated as person-name keys. Detection is incomplete; review before sharing. Scenario notes and the user-agent string are not redacted. Every number in this file is derivable from the timeline at the end of the document.
 
 ## Timeline
+
+Network page labels show the last inspected page observed at completion. The initiator may differ. Missing consent means unknown.
 
 ### https://shop.example/checkout
 

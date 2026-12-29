@@ -237,7 +237,7 @@ const amplitude = {
 // --- tiktok ------------------------------------------------------------
 const tiktok = {
   id: 'tiktok',
-  match: (r) => r.host === 'analytics.tiktok.com' && /\/pixel\/(track|events)/.test(r.path),
+  match: (r) => r.host === 'analytics.tiktok.com' && /\/pixel\/(track|events)(\/|$)/.test(r.path),
   extract(r) {
     const payload = json(r.body) || {};
     const rows = payload.batch || (Array.isArray(payload) ? payload : [payload]);
@@ -345,6 +345,7 @@ export function parseDataLayer(msg) {
  * `unparsed` record instead of losing the request. Returns [] if no match.
  */
 export function parse(req) {
+  if (req.method === 'OPTIONS') return []; // a CORS preflight carries no event
   let emptyMatch;
   for (const p of parsers) {
     let matched = false;
