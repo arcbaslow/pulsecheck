@@ -542,8 +542,13 @@ function renderEmpty() {
   list.prepend(hint);
 }
 
-// Needed only when row order changes: a late push on a page boundary, or Clear.
+// Needed only when row order changes: a late push on a page boundary, or another
+// session taking over `state.events`. Rows show times relative to the session
+// start, so a new session gets new rows, with the selected one open.
+let rowsOf = state.events;
 function rebuildList() {
+  if (rowsOf !== state.events) state.rows.clear();
+  rowsOf = state.events;
   const top = list.scrollTop;
   const focused = list.contains(document.activeElement) ? document.activeElement : null;
   state.list = [...state.events].sort((a, b) => a.ts - b.ts || a.seq - b.seq);
@@ -552,6 +557,8 @@ function rebuildList() {
   const rows = document.createDocumentFragment();
   state.list.forEach((e, i) => place(rows, e, state.list[i - 1]));
   list.replaceChildren(rows);
+  const selected = state.rows.get(state.selected);
+  if (selected && !selected.classList.contains('open')) toggle(state.selected, selected, true);
   refilter();
   list.scrollTop = top;
   if (focused?.isConnected) focused.focus({ preventScroll: true });
@@ -978,7 +985,6 @@ $('clear').addEventListener('click', () => {
   state.dropped = 0;
   state.flags = new Map();
   state.pageNo = new Map();
-  state.rows.clear();
   state.selected = null;
   fail('buffer', '');
   state.startedAt = Date.now();
