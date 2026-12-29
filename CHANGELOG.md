@@ -3,6 +3,10 @@
 Pulsecheck is now available on the
 [Chrome Web Store](https://chromewebstore.google.com/detail/pulsecheck-tracking-audit/fcdnmpffnfcbfhkokkfnilicjbpjdmnp).
 
+## Unreleased
+
+- Check the session against a tracking plan in JSON or CSV: planned events not seen, unplanned names, missing properties, wrong types and disallowed values, updated while recording, with a redacted Markdown export. See `docs/tracking-plan.md`.
+
 ## 0.2.2 - 2026-12-29
 
 - Fit the panel to narrow DevTools docks: below 860px the table has three columns, the Check text moves to a second line and wraps, and an expanded row stacks the reason above the JSON. The page and the event list do not scroll sideways from 360px up; vendor chips stay on one line and scroll inside their band.

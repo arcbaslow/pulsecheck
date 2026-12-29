@@ -338,6 +338,10 @@ Quiet, flat, and dense.
 - **State:** pressed check takes `blue-tint` with `blue-strong` text and filters the table.
 - **Motion:** when a count changes, the number rolls up from 45% below at 0.35 opacity over 320ms, `cubic-bezier(.16, 1, .3, 1)`. Off under reduced motion.
 
+### Tracking plan
+- **Entry:** a ghost button under the live checks, not in the toolbar. Once a plan is loaded it becomes the fourth live check, **Plan issues**, in `warn`; the count stays neutral until a sender has sent a planned event.
+- **Band:** under the vendor chips. A disclosure button with the coverage (`4 of 8 planned events seen`), the file name in `text-2`, then ghost actions. Closed by default. Open, it lists planned events in 340px columns, unseen first, up to 220px or 30% of the panel height, then scrolls.
+
 ### Event table
 - **Header:** `surface` band, table-head type, `text-2`.
 - **Page header:** sticky, `bg`, 600 page number plus mono path in `text-2`.

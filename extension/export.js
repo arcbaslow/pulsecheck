@@ -254,9 +254,9 @@ export function liveChecks(events) {
 
 // --- markdown ----------------------------------------------------------
 const singleLine = (v) => String(v ?? '').replace(/\r\n|[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
-const plain = (v) => singleLine(v).replace(/`/g, '&#96;');
+export const plain = (v) => singleLine(v).replace(/`/g, '&#96;');
 const cell = (v) => plain(v).replace(/\|/g, '\\|');
-function code(value) {
+export function code(value) {
   const s = singleLine(value);
   let width = 1;
   for (const run of s.matchAll(/`+/g)) width = Math.max(width, run[0].length + 1);
@@ -264,7 +264,7 @@ function code(value) {
   const pad = /^`|`$/.test(s) ? ' ' : '';
   return fence + pad + s + pad + fence;
 }
-const table = (headers, rows) =>
+export const table = (headers, rows) =>
   [`| ${headers.join(' | ')} |`, `|${headers.map(() => '---').join('|')}|`, ...rows.map((r) => `| ${r.map(cell).join(' | ')} |`)].join('\n');
 
 const dur = (ms) => {

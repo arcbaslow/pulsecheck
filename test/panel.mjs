@@ -200,6 +200,64 @@ async function documents() {
   check((await read()).at(-1).consent?.analytics_storage === 'granted', 'SPA update');
 }
 
+async function planFlow() {
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const $ = id => document.getElementById(id);
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const issues = document.querySelector('.check[data-check="plan"]');
+  const count = () => issues.querySelector('.num').textContent;
+  const load = async (name, text) => {
+    const files = new DataTransfer();
+    files.items.add(new File([text], name));
+    $('planFile').files = files.files;
+    $('planFile').dispatchEvent(new Event('change'));
+    await wait(50);
+  };
+  const hit = (start, query) => fixture.finish({
+    startedDateTime: new Date(start).toISOString(),
+    request: { method: 'GET', url: 'https://www.google-analytics.com/g/collect?v=2&tid=G-TEST&' + query },
+  });
+  check(issues.hidden && $('plan').hidden && !$('planLoad').hidden, 'nothing shown before a plan is loaded');
+  await load('bad.json', '{"events":');
+  check($('err').textContent.includes('Could not load bad.json') && $('plan').hidden, 'bad file is refused');
+
+  await load('plan.json', JSON.stringify({ events: {
+    add_to_cart: { properties: { value: { type: 'number' } } }, purchase: { properties: { value: { type: 'number' } } }, refund: {},
+  } }));
+  check(!$('err').textContent && !$('plan').hidden && !issues.hidden && $('planLoad').hidden, 'plan loaded');
+  check(!issues.dataset.state, 'no green zero before a planned event');
+  hit(12100, 'en=page_view');
+  hit(12200, 'en=add_to_cart&epn.value=5');
+  hit(12300, 'en=purchase&ep.value=jane%40example.com');
+  hit(12400, 'en=Refund');
+  await wait(500);
+  check(count() === '2' && issues.dataset.state === 'warn', 'live count ' + count());
+  check($('planSeen').textContent === '2 of 3 planned events seen', $('planSeen').textContent);
+  check([...document.querySelectorAll('#list .row .c')].some(c => c.title.split('\n').includes('value is text, not a number')), 'row finding');
+  issues.click();
+  check(document.querySelectorAll('#list .row:not([hidden])').length === 2, 'focus shows findings only');
+  $('planToggle').click();
+  const items = [...document.querySelectorAll('#planList li')].map(li => li.dataset.name);
+  check(items.join() === 'refund,add_to_cart,purchase', 'unseen first: ' + items);
+  document.querySelector('#planList li[data-name="add_to_cart"] button').click();
+  check(document.querySelector('#list .row.open .e').textContent === 'add_to_cart', 'go to a hidden row');
+  check($('planList').scrollWidth <= $('planList').clientWidth && document.body.scrollWidth <= innerWidth, 'no sideways scroll');
+  $('planSave').click();
+  const md = await fixture.blob.text();
+  check(md.includes('Planned events seen: **2 of 3**') && md.includes('Plan name') === false && md.includes('"refund"'), 'export');
+  check(!md.includes('jane@example.com'), 'export is redacted');
+
+  fixture.now = 13000;
+  $('clear').click();
+  check($('planSeen').textContent === '0 of 3 planned events seen' && count() === '0', 'Clear keeps the plan');
+  hit(13100, 'en=add_to_cart');
+  await wait(500);
+  issues.click();
+  $('planClose').click();
+  check($('plan').hidden && issues.hidden && !document.querySelector('#list .row.hit'), 'Remove drops the findings');
+  check(document.querySelectorAll('#list .row:not([hidden])').length === 1, 'Remove drops the focus');
+}
+
 async function layout() {
   const check = (ok, message) => { if (!ok) throw new Error(message); };
   const narrow = location.hash === '#narrow';
@@ -316,6 +374,8 @@ async function run(name, test, extra = [], hash = '') {
 }
 
 await run('Document replay', documents);
+await run('Tracking plan', planFlow, ['--window-size=1100,700']);
+await run('Tracking plan, narrow', planFlow, ['--window-size=411,700']);
 await run('Clear panel regression', scenario);
 await run('Narrow panel', layout, ['--window-size=411,700'], '#narrow');
 await run('Wide panel', layout, ['--window-size=1100,700']);
