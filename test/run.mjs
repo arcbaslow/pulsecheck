@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { parsePlan, checkPlan, planToMarkdown, findingText, findingReason } from '../extension/plan.js';
 import { parse, toRequest, parseDataLayer } from '../extension/parsers.js';
 import { redactEvent, looksLikePhone } from '../extension/redact.js';
 import { buildSession, toJsonl, toMarkdown, fileBase, liveChecks } from '../extension/export.js';
@@ -1002,6 +1003,130 @@ t('phone detector rejects id-shaped numbers', () => {
   assert.equal(looksLikePhone('1754812803217'), false, '13-digit epoch ms');
   assert.equal(looksLikePhone('1234567890.1234567890'), false, 'GA4 cid');
   assert.equal(looksLikePhone('1234567890123456'), false, 'Meta pixel id');
+});
+
+console.log('tracking plan');
+
+const jsonPlan = (events) => parsePlan(JSON.stringify({ events }));
+const timeline = (events) => events.map((e, i) => ({ seq: i + 1, ts: 1000 + i, source: 'network', page: 'https://example.kz/', ...e }));
+const ga4Hit = (query) => ({ source: 'network', ...run('https://www.google-analytics.com/g/collect?v=2&tid=G-X&' + query)[0] });
+const texts = (check) => check.findings.map((f) => [f.seq, findingText(f)]);
+const PURCHASE = { purchase: { properties: { value: { type: 'number' }, currency: { type: 'string', enum: ['KZT', 'USD'] }, transaction_id: { type: 'string' }, items: { type: 'array' } } } };
+
+t('plan reads figma-taxonomy-gen JSON', () => {
+  const p = parsePlan(JSON.stringify({
+    $schema: 'https://json-schema.org/draft/2020-12/schema', title: 'MyApp Event Taxonomy',
+    events: { login_clicked: { description: 'd', category: 'Login', source: 'figma:node_id:1:14', sources: ['figma:node_id:1:14'],
+      properties: { platform: { type: 'string', description: '', enum: ['ios', 'web'] }, is_valid: { type: 'boolean', description: '' } } } },
+  }));
+  assert.deepEqual([...p.events.get('login_clicked')], [
+    ['platform', { types: ['string'], required: false, values: ['ios', 'web'] }],
+    ['is_valid', { types: ['boolean'], required: false, values: undefined }],
+  ]);
+  assert.equal(p.marksRequired, false);
+  assert.ok(p.notes[0].includes('every listed property is expected'));
+});
+
+t('plan reads list-shaped JSON, required lists and names what it does not check', () => {
+  const p = parsePlan(JSON.stringify([{ name: 'a', required: ['x', 'y'], properties: [{ name: 'x', type: ['string', 'null'], pattern: '^a' }, { name: 'z', type: 'money' }] }]));
+  assert.equal(p.marksRequired, true);
+  assert.deepEqual([...p.events.get('a')].map(([k, r]) => [k, r.types, r.required]), [['x', ['string', 'null'], true], ['z', [], false], ['y', [], true]]);
+  assert.ok(p.notes.join(' ').includes('money') && p.notes.join(' ').includes('pattern'));
+});
+
+t('plan reads review CSV, semicolons, quotes and names left blank below the first row', () => {
+  const p = parsePlan('\uFEFFEvent name;Property;Type;Required;Allowed values\r\nsign_up;method;text;yes;"email,google"\r\n;plan_id;int;no;\r\n\r\npage;;;;\r\n');
+  assert.deepEqual([...p.events.keys()], ['sign_up', 'page']);
+  assert.deepEqual([...p.events.get('sign_up')], [['method', { types: ['string'], required: true, values: ['email', 'google'] }], ['plan_id', { types: ['integer'], required: false, values: undefined }]]);
+  const review = parsePlan('Event Type,Category,Description,Property Name,Property Type,Property Description,Source Node ID,Source Node IDs\nlogin,Login,"a, ""b""\nc",ok,boolean,x,1:2,"[""1:2""]"\n');
+  assert.deepEqual([...review.events.get('login')], [['ok', { types: ['boolean'], required: false, values: undefined }]]);
+});
+
+t('plan reads the Amplitude Data CSV by value type and skips other objects', () => {
+  const p = parsePlan(['Object type,Object name,Property type,Event property name,Property value type,Property required,Property is array,Number is integer,Enum values',
+    'Event,buy,Event Property,qty,number,TRUE,,True,', 'Event,buy,Event Property,skus,string,,True,,', 'Event,buy,User Property,plan,string,TRUE,,,', 'Property Group,shared,,x,string,,,,'].join('\n'));
+  assert.deepEqual([...p.events.keys()], ['buy']);
+  assert.deepEqual([...p.events.get('buy')].map(([k, r]) => [k, r.types[0], r.required]), [['qty', 'integer', true], ['skus', 'array', false]]);
+});
+
+t('unreadable plans are rejected with a reason', () => {
+  for (const [text, reason] of [['', /empty/], ['{"events":', /not valid JSON/], ['{"a":1}', /No "events"/], ['{"events":{}}', /no events/],
+    ['PK\u0003\u0004xx', /Excel/], ['a,b\n1,2', /No event column/], ['event,property,required\na,b,maybe', /Row 2: "maybe"/], ['event,property\n,b', /Row 2 has no event name/],
+    ['event,property\na,"b', /unclosed quote/], ['{"events":{"a":{"properties":{"type":"object"}}}}', /property "type" is not an object/], ['{"events":[{"properties":{}}]}', /Event 1 has no name/],
+    ['{"events":[null]}', /Event 1 has no name/], ['{"events":{"a":{"properties":{"b":{"enum":[]}}}}}', /enum must be/]]) assert.throws(() => parsePlan(text), reason, text);
+});
+
+t('plan accepts a correct GA4 purchase sent under wire names', () => {
+  const c = checkPlan(jsonPlan(PURCHASE), timeline([ga4Hit('en=purchase&cu=KZT&epn.value=129&ep.transaction_id=A-1&pr1=idA~nmB')]));
+  assert.deepEqual(c.findings, []);
+  assert.deepEqual([c.seen, c.held], [1, ['ga4']]);
+});
+
+t('plan reports missing, empty, broken, mistyped and disallowed values', () => {
+  const c = checkPlan(jsonPlan(PURCHASE), timeline([ga4Hit('en=purchase&cu=EUR&ep.value=129&ep.transaction_id=undefined')]));
+  assert.deepEqual(c.findings[0].problems.map((p) => [p.prop, p.kind]), [['value', 'type'], ['currency', 'enum'], ['transaction_id', 'broken'], ['items', 'missing']]);
+  assert.equal(findingText(c.findings[0]), 'value is text, not a number and 3 more');
+  const [e] = timeline([ga4Hit('en=purchase&cu=EUR&ep.value=129&ep.transaction_id=undefined')]);
+  assert.equal(findingReason(c.findings[0], e), 'value is text, not a number; sent "129". currency is not an allowed value; sent "EUR"; the plan allows KZT, USD. transaction_id has no real value; sent "undefined". items is missing.');
+});
+
+t('optional properties may be absent or empty but not broken', () => {
+  const p = jsonPlan({ a: { required: ['x'], properties: { x: { type: 'string' }, y: { type: 'number' }, z: { type: 'string' } } } });
+  assert.deepEqual(texts(checkPlan(p, timeline([ga4Hit('en=a&ep.x=1&ep.z='), ga4Hit('en=a&ep.x='), ga4Hit('en=a&ep.x=1&ep.y=NaN')]))), [[2, 'x is empty'], [3, 'y has no real value']]);
+});
+
+t('query-string vendors are not held to types the wire cannot carry', () => {
+  const p = jsonPlan({ Purchase: { properties: { value: { type: 'number' }, content_ids: { type: 'array' } } } });
+  const meta = (q) => ({ source: 'network', ...run('https://www.facebook.com/tr/?id=1234567890123456&ev=Purchase&' + q)[0] });
+  assert.deepEqual(texts(checkPlan(p, timeline([meta('cd[value]=129&cd[content_ids]=[1]'), meta('cd[value]=abc&cd[content_ids]=[1]')]))), [[2, 'value is text, not a number']]);
+  const amplitude = { source: 'network', vendor: 'amplitude', event: 'Purchase', params: { value: '129', content_ids: [] } };
+  assert.deepEqual(texts(checkPlan(p, timeline([amplitude]))), [[1, 'value is text, not a number']]);
+});
+
+t('unplanned names: automatic events and senders outside the plan are left alone', () => {
+  const p = jsonPlan({ add_to_cart: {}, purchase: {} });
+  const c = checkPlan(p, timeline([ga4Hit('en=page_view'), ga4Hit('en=session_start'), ga4Hit('en=addToCart'), ga4Hit('en=promo'),
+    { vendor: 'meta', event: 'Purchase', params: {} }, { vendor: 'metrica', event: 'hit_pv', params: {} }, { source: 'datalayer', vendor: 'datalayer', event: 'trigger', params: {} },
+    { source: 'consent', vendor: 'consent', event: 'consent_default', params: {} }, { vendor: 'request', event: 'GET /x', params: {} }]));
+  assert.deepEqual(texts(c), [[3, 'Plan name is add_to_cart'], [4, 'Not in the plan']]);
+  assert.deepEqual([c.held, c.seen], [['ga4'], 0]);
+});
+
+t('a push without a hit is not coverage when a network sender follows the plan', () => {
+  const p = jsonPlan({ add_to_cart: {}, purchase: { properties: { value: { type: 'number' } } } });
+  const push = { source: 'datalayer', vendor: 'datalayer', event: 'purchase', params: { ecommerce: { value: '9' } } };
+  const both = checkPlan(p, timeline([push, ga4Hit('en=add_to_cart')]));
+  assert.deepEqual(both.coverage.map((x) => x.status), ['seen', 'pushed']);
+  assert.deepEqual([both.seen, both.findings.length], [1, 0]);
+  const only = checkPlan(p, timeline([push]));
+  assert.deepEqual([only.held, only.seen, texts(only)], [['dataLayer'], 1, [[1, 'value is text, not a number']]]);
+});
+
+t('no planned event at all reports nothing instead of flagging every hit', () => {
+  const c = checkPlan(jsonPlan({ a: {} }), timeline([ga4Hit('en=b')]));
+  assert.deepEqual([c.held, c.findings, c.seen], [[], [], 0]);
+});
+
+t('clipped payloads and Amplitude envelope fields do not count as missing', () => {
+  const p = jsonPlan({ a: { properties: { x: {}, platform: { type: 'string' } } } });
+  const c = checkPlan(p, timeline([{ vendor: 'amplitude', event: 'a', params: { x: 1 } }, { vendor: 'amplitude', event: 'a', params: {}, truncated: true }]));
+  assert.deepEqual(c.findings, []);
+  assert.ok(c.notes.some((n) => n.includes('Amplitude sends platform')));
+});
+
+t('plan and event names that match object members are plain names', () => {
+  const p = parsePlan('{"events":{"constructor":{"properties":{"toString":{"type":"string"}}},"__proto__":{}}}');
+  assert.deepEqual([...p.events.keys()], ['constructor', '__proto__']);
+  assert.deepEqual(texts(checkPlan(p, timeline([ga4Hit('en=constructor'), ga4Hit('en=valueOf')]))), [[1, 'toString is missing'], [2, 'Not in the plan']]);
+});
+
+t('plan export quotes redacted values and lines up with session seq', () => {
+  const p = jsonPlan({ sign_up: { properties: { email: { type: 'number' }, method: { type: 'string', enum: ['sms'] } } } });
+  const events = timeline([ga4Hit('en=page_view'), ga4Hit('en=sign_up&ep.email=jane%40example.com&ep.method=jane%40example.com'), ga4Hit('en=jane%40example.com')]);
+  const md = planToMarkdown(buildSession({ startedAt: 1000, page: 'https://example.kz/', events }), checkPlan(p, events), 'plan.json');
+  assert.ok(!md.includes('jane@example.com'));
+  assert.ok(md.includes('Planned events seen: **1 of 1**') && md.includes('- seq 2 (+0.0s) · **ga4** · `sign_up`: email is text, not a number'));
+  assert.ok(md.includes('- seq 3 '));
 });
 
 console.log('export');
