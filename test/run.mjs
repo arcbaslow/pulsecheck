@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { parse, toRequest, parseDataLayer } from '../extension/parsers.js';
 import { redactEvent, looksLikePhone } from '../extension/redact.js';
+import { parseSession, compareSessions, compareToMarkdown, compareFileBase } from '../extension/compare.js';
 import { buildSession, toJsonl, toMarkdown, fileBase, liveChecks } from '../extension/export.js';
 
 let failed = 0;
@@ -1712,6 +1713,118 @@ t('empty session still exports', () => {
   assert.ok(toMarkdown(s).includes('| dataLayer pushes dropped (tap buffer full) | 0 |'));
   assert.ok(toMarkdown(s).includes('| Events with clipped payloads (200 keys / depth 6) | 0 |'));
   assert.ok(!toMarkdown(s).includes('Pre-recording dataLayer entries'));
+});
+
+console.log('session comparison');
+
+// Builds a file the way the panel does, so baselines here are real exports.
+const dump = (events, over = {}) => toJsonl(buildSession({
+  startedAt: 1000, page: 'https://x.kz/', ...over,
+  events: events.map(([event, params = {}, e = {}], i) => ({ type: 'event', seq: i + 1, ts: 1000 + i * 100, source: 'network', vendor: 'ga4', event, page: 'https://x.kz/', ...e, params: { tid: 'G-A', ...params } })),
+}));
+const diff = (a, b) => compareSessions(parseSession(typeof a === 'string' ? a : dump(a)), parseSession(typeof b === 'string' ? b : dump(b)));
+const shape = (r) => r.rows.map((x) => [x.status, (x.cur || x.base).event, ...x.changes.map((c) => `${c.kind} ${c.path}`)].join(' '));
+
+t('an export compared with itself has no differences', () => {
+  const file = dump([['page_view'], ['purchase', { items: [{ item_id: 'A' }], empty: [], email: 'jane@mail.com', phone: '+77011234567' }]]);
+  const r = diff(file, file);
+  assert.deepEqual(r.counts, { missing: 0, added: 0, changed: 0, same: 2 });
+  assert.equal(r.rows[1].cur.params.email, 'j***@***.com', 'the second pass keeps the mask');
+  assert.equal(r.rows[1].cur.params.phone, '+7********67');
+});
+
+t('missing, added and changed events and nested parameters', () => {
+  const r = diff(
+    [['page_view'], ['add_to_cart', { value: 1 }], ['purchase', { value: 129, currency: 'USD', items: [{ item_id: 'A', price: 5 }] }]],
+    [['page_view'], ['purchase', { value: '129', coupon: 'X', items: [{ item_id: 'A', price: 6 }] }], ['refund']],
+  );
+  assert.deepEqual(shape(r), ['same page_view', 'missing add_to_cart', 'changed purchase changed value missing currency changed items[0].price added coupon', 'added refund']);
+  assert.deepEqual([r.rows[2].changes[0].from, r.rows[2].changes[0].to], [129, '129'], 'type changes count');
+});
+
+t('repeated events: a dropped first occurrence is one missing event, not a shifted chain', () => {
+  const r = diff([['view_item', { id: 1 }], ['view_item', { id: 2 }], ['view_item', { id: 3 }]], [['view_item', { id: 2 }], ['view_item', { id: 3 }]]);
+  assert.deepEqual(shape(r), ['missing view_item', 'same view_item', 'same view_item']);
+  assert.equal(r.rows[0].base.params.id, 1);
+});
+
+t('repeated events: page path decides before order', () => {
+  const at = (p) => ({ page: 'https://x.kz' + p });
+  const r = diff([['view', { a: 1 }, at('/cart')], ['view', { a: 1 }, at('/pay')]], [['view', { a: 2 }, at('/pay')], ['view', { a: 3 }, at('/thanks')]]);
+  assert.deepEqual(r.rows.map((x) => [x.base.page, x.cur.page]), [['https://x.kz/pay', 'https://x.kz/pay'], ['https://x.kz/cart', 'https://x.kz/thanks']]);
+});
+
+t('an extra duplicate is an added event', () => {
+  assert.deepEqual(diff([['purchase']], [['purchase'], ['purchase']]).counts, { missing: 0, added: 1, changed: 0, same: 1 });
+});
+
+t('a lost stream is missing; a replaced stream is a changed ID', () => {
+  const two = [['page_view'], ['page_view', { tid: 'G-B' }]];
+  assert.deepEqual(shape(diff(two, [['page_view'], ['page_view']])), ['same page_view', 'missing page_view', 'added page_view']);
+  assert.deepEqual(shape(diff(two, [['page_view'], ['page_view', { tid: 'G-C' }]])), ['same page_view', 'changed page_view changed tid']);
+});
+
+t('per-run IDs only count when they stop being set, and session counters never do', () => {
+  const run1 = { event_id: 'e1', transaction_id: 'A-1', cid: '1.2', _s: 1, _et: 5, sr: '1x1' };
+  assert.equal(diff([['purchase', run1]], [['purchase', { event_id: 'e2', transaction_id: 'A-2', cid: '3.4', _s: 4 }]]).counts.same, 1);
+  assert.deepEqual(shape(diff([['purchase', run1]], [['purchase', { transaction_id: 'undefined', cid: '3.4' }]])), ['changed purchase missing event_id changed transaction_id']);
+  const layer = { source: 'datalayer', vendor: 'datalayer' };
+  assert.deepEqual(shape(diff([['x', { r: 1 }, layer]], [['x', { r: 2 }, layer]])), ['changed x changed r'], 'short wire names are ordinary keys in the dataLayer');
+});
+
+t('a new collection host is reported', () => {
+  const url = (host) => ({ url: `https://${host}/g/collect?v=2` });
+  assert.deepEqual(shape(diff([['page_view', {}, url('www.google-analytics.com')]], [['page_view', {}, url('sgtm.x.kz')]])), ['changed page_view changed request host']);
+});
+
+t('API context rows and recording chunks are not compared', () => {
+  assert.deepEqual(diff([['GET /a', {}, { vendor: 'request' }], ['webvisor', {}, { vendor: 'metrica' }]], []).rows, []);
+});
+
+t('array params and non-string event names from a page round-trip', () => {
+  const file = dump([[42, {}, { vendor: 'amplitude' }]]).replace(/"params":\{[^}]*\}/, '"params":["a"]');
+  assert.equal(diff(file, file).counts.same, 1);
+});
+
+t('a baseline with unmasked data is redacted before it is shown or exported', () => {
+  const file = dump([['lead', { x: 1 }], ['login']]).replace('"x":1', '"email":"jane@mail.com","note":"call +77011234567"')
+    .replace('"page":"https://x.kz/"', '"page":"https://x.kz/?email=jane@mail.com"');
+  const md = compareToMarkdown(diff(file, dump([['login']])), 'a|b.jsonl');
+  assert.ok(md.includes('j***@***.com') && md.includes('a\\|b.jsonl'));
+  assert.ok(!md.includes('jane') && !md.includes('77011234567'));
+});
+
+t('comparison Markdown lists every difference, the matching rule and capture losses', () => {
+  const r = diff(dump([['a', { v: 1 }], ['b']], { capture: { dropped: 2 } }), [['a', { v: 2 }], ['c`|\n# x']]);
+  const md = compareToMarkdown(r, 'base.jsonl');
+  assert.ok(md.includes('Missing: **1**, added: **1**, changed: **1**, unchanged: **0**'));
+  assert.ok(md.includes('  - changed `v`: `1` to `2`'));
+  assert.ok(md.includes('The baseline lost 2 dataLayer pushes'));
+  assert.ok(md.includes('## How events were matched'));
+  assert.ok(!md.includes('\n# x'), 'page text cannot start a heading');
+  assert.equal(compareFileBase(r), 'pulsecheck-compare-x.kz-1970-01-01-00-00');
+});
+
+const good = dump([['page_view']]);
+const header = (over) => JSON.stringify({ ...JSON.parse(good.split('\n')[0]), ...over }) + '\n';
+for (const [name, text, message] of [
+  ['empty file', ' \n', /empty/],
+  ['Markdown export', '# Pulsecheck - tracking session', /Save \.jsonl/],
+  ['other JSON', '{"a":1}', /not a session header/],
+  ['null-like first line', '{', /Line 1 is not valid JSON/],
+  ['newer schema', header({ schema: 2 }), /Schema version 2 is not supported.*reads schema 1/],
+  ['schema as text', header({ schema: '1' }), /Schema version "1" is not supported/],
+  ['no schema', header({ schema: undefined }), /no schema version/],
+  ['bad start time', header({ startedAt: 1e99 }), /start time/],
+  ['cut-off line', good.slice(0, -20), /Line 2 is not valid JSON/],
+  ['row that is not an event', good + '\n[]\n', /Line 4 is not a schema 1 event/],
+  ['event without params', header({}) + '{"type":"event","seq":1,"ts":1,"source":"network","vendor":"ga4","event":"x"}', /Line 2 is not a schema 1 event/],
+  ['unusable URL', header({}) + '{"type":"event","seq":1,"ts":1,"source":"network","vendor":"generic","event":"x","url":"nope","params":{"_path":"/x"}}', /Line 2 could not be read/],
+]) t('rejects a baseline: ' + name, () => assert.throws(() => parseSession(text), message));
+
+t('accepts a BOM, CRLF, a header-only file and the signal-tap alias', () => {
+  assert.equal(parseSession('\uFEFF' + good.replace(/\n/g, '\r\n')).events.length, 1);
+  assert.equal(parseSession(header({ tool: 'signal-tap' })).events.length, 0);
 });
 
 console.log(failed ? `\n${failed} failed` : '\nall passed');

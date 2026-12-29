@@ -5,6 +5,7 @@
 import { parse, toRequest, parseDataLayer } from './parsers.js';
 import { buildSession, liveChecks, toMarkdown, toJsonl, fileBase } from './export.js';
 import { redactEvent } from './redact.js';
+import { parseSession, compareSessions, compareToMarkdown, compareFileBase, showValue, summarise } from './compare.js';
 
 const state = {
   recording: true,
@@ -27,6 +28,7 @@ const state = {
   pageNo: new Map(),
   selected: null,
   asExported: false,
+  baseline: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -460,6 +462,7 @@ function paint() {
       c.addEventListener('click', () => {
         setVendorVisible(v, c, state.hidden.has(v));
         repaintList();
+        paintDiff();
       });
       chips.appendChild(c);
     }
@@ -494,6 +497,7 @@ function maskedHits(e) {
 let checkTimer = 0;
 let focusKey = '';
 function scheduleChecks() {
+  scheduleDiff();
   if (!checkTimer) checkTimer = setTimeout(runChecks, 400);
 }
 
@@ -565,8 +569,12 @@ function runChecks() {
 
 function setCheck(name, n, sev) {
   const btn = document.querySelector(`.check[data-check="${name}"]`);
-  const num = btn.querySelector('.num');
   btn.dataset.state = !state.events.length ? '' : n ? sev : 'ok';
+  rollCount(btn, n);
+}
+
+function rollCount(btn, n) {
+  const num = btn.querySelector('.num');
   if (num.dataset.n === String(n)) return;
   const first = num.dataset.n === undefined;
   num.dataset.n = String(n);
@@ -578,10 +586,11 @@ function setCheck(name, n, sev) {
   }
 }
 
-for (const btn of document.querySelectorAll('.check')) {
+for (const btn of document.querySelectorAll('#checks .check')) {
   btn.addEventListener('click', () => {
     state.focus = state.focus === btn.dataset.check ? null : btn.dataset.check;
-    for (const b of document.querySelectorAll('.check')) b.setAttribute('aria-pressed', String(b.dataset.check === state.focus));
+    for (const b of document.querySelectorAll('#checks .check')) b.setAttribute('aria-pressed', String(b.dataset.check === state.focus));
+    showDiff(false);
     repaintList();
   });
 }
@@ -738,15 +747,17 @@ canvas.addEventListener('mousemove', (ev) => {
 });
 canvas.addEventListener('mouseleave', () => (tip.hidden = true));
 function reveal(e) {
+  showDiff(false);
   let el = state.rows.get(e);
   if (!el) {
     state.filter = '';
     $('filter').value = '';
     state.focus = null;
-    for (const b of document.querySelectorAll('.check')) b.setAttribute('aria-pressed', 'false');
+    for (const b of document.querySelectorAll('#checks .check')) b.setAttribute('aria-pressed', 'false');
     state.hidden.delete(e.vendor);
     $('chips').dataset.keys = '';
     repaintList();
+    paintDiff();
     el = state.rows.get(e);
   }
   if (!el) return;
@@ -778,10 +789,14 @@ function session() {
 // redact everything twice.
 function save(serialize, ext, mime) {
   const s = session();
-  const url = URL.createObjectURL(new Blob([serialize(s)], { type: mime }));
+  download(serialize(s), fileBase(s) + ext, mime);
+}
+
+function download(text, name, mime) {
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
   const a = document.createElement('a');
   a.href = url;
-  a.download = fileBase(s) + ext;
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
@@ -861,6 +876,7 @@ $('clear').addEventListener('click', () => {
   $('chips').textContent = '';
   runChecks();
   repaintList();
+  refreshDiff();
 });
 
 $('chips').addEventListener('wheel', (ev) => {
@@ -873,6 +889,237 @@ $('chips').addEventListener('wheel', (ev) => {
 $('filter').addEventListener('input', (ev) => {
   state.filter = ev.target.value.trim().toLowerCase();
   repaintList();
+  paintDiff();
+});
+
+// --- comparison --------------------------------------------------------
+// A baseline stays loaded across Clear, so the usual loop is: load, Clear,
+// repeat the flow, watch Missing count down.
+const diff = { file: '', result: null, live: [], focus: null, open: new Set(), timer: 0, cost: 0, painted: '', load: 0 };
+const MAX_BASELINE = 64 * 1024 * 1024;
+const DIFF_SEV = { missing: 'bad', changed: 'warn' };
+
+$('compare').addEventListener('click', () => $('baseline').click());
+$('baseline').addEventListener('change', async (ev) => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  const load = ++diff.load;
+  let baseline;
+  let problem = '';
+  try {
+    if (file.size > MAX_BASELINE) throw new Error('The file is over 64 MB');
+    const text = await file.text().catch(() => { throw new Error('The file could not be read'); });
+    baseline = parseSession(text);
+  } catch (err) {
+    problem = err.message;
+  }
+  ev.target.value = ''; // picking the same file again must fire change
+  if (load !== diff.load) return;
+  fail('baseline', problem && `Could not load ${file.name}: ${problem}. ${state.baseline ? 'The previous baseline is still loaded' : 'Nothing was compared'}`);
+  if (problem) return;
+  state.baseline = baseline;
+  diff.file = file.name;
+  diff.focus = null;
+  for (const b of $('diffCounts').children) b.setAttribute('aria-pressed', 'false');
+  diff.open.clear();
+  $('diff').hidden = false;
+  const { header, events } = baseline;
+  $('diffName').replaceChildren('Baseline ', Object.assign(document.createElement('b'), { textContent: file.name }));
+  $('diffName').title = [file.name, header.notes, pageLabel(header.page), new Date(header.startedAt).toLocaleString(), events.length + ' events'].filter(Boolean).join('\n');
+  refreshDiff();
+  showDiff(true);
+});
+
+// The current side is the export itself, read back the way the baseline was.
+function buildDiff() {
+  const live = [...state.events].sort((a, b) => a.ts - b.ts || a.seq - b.seq);
+  return { live, result: compareSessions(state.baseline, parseSession(toJsonl(session()))) };
+}
+
+// Redacting a long session takes time, so the pause between passes grows with it.
+function scheduleDiff() {
+  if (state.baseline && !diff.timer) diff.timer = setTimeout(refreshDiff, Math.max(400, diff.cost * 10));
+}
+
+function refreshDiff() {
+  clearTimeout(diff.timer);
+  diff.timer = 0;
+  if (!state.baseline) return;
+  const t = performance.now();
+  Object.assign(diff, buildDiff());
+  diff.cost = performance.now() - t;
+  const { counts, notes } = diff.result;
+  for (const btn of $('diffCounts').children) {
+    const n = counts[btn.dataset.diff];
+    btn.dataset.state = state.events.length && n ? DIFF_SEV[btn.dataset.diff] || '' : '';
+    rollCount(btn, n);
+  }
+  $('diffNotes').replaceChildren(...notes.map((n) => Object.assign(document.createElement('p'), { textContent: n })));
+  paintDiff();
+}
+
+function showDiff(on) {
+  on = on && !!state.baseline;
+  $('viewEvents').setAttribute('aria-pressed', String(!on));
+  $('viewDiff').setAttribute('aria-pressed', String(on));
+  $('list').hidden = on;
+  $('diffList').hidden = !on;
+  $('diffNotes').hidden = !on || !diff.result.notes.length;
+  $('headCheck').textContent = on ? 'Difference' : 'Check';
+  if (on) paintDiff();
+}
+
+const captured = (r) => r.cur && diff.live[r.cur.seq - 1];
+const diffKey = (r) => (r.base ? 'b' + r.base.seq : 'c' + captured(r)?.seq);
+const diffVisible = (r) => (diff.focus ? r.status === diff.focus : r.status !== 'same') &&
+  !state.hidden.has((r.cur || r.base).vendor) && [r.base, r.cur].some((e) => e && matches(e));
+
+function paintDiff() {
+  const box = $('diffList');
+  if (box.hidden || !diff.result) return;
+  $('diffNotes').hidden = !diff.result.notes.length;
+  const rows = state.events.length ? diff.result.rows.filter(diffVisible) : [];
+  // Rebuilding would drop a text selection, so skip a pass that changes nothing.
+  const painted = JSON.stringify([state.events.length > 0, diff.focus, state.startedAt, state.baseline.header, rows]);
+  if (painted === diff.painted) return;
+  diff.painted = painted;
+  const top = box.scrollTop;
+  const focused = document.activeElement?.closest?.('#diffList .row')?.dataset.key;
+  if (rows.length) box.replaceChildren(...rows.map(diffRow));
+  else {
+    const hint = document.createElement('div');
+    hint.className = 'hint';
+    const { counts } = diff.result;
+    const none = !counts.missing && !counts.added && !counts.changed;
+    const [title, text] = !state.events.length ? ['Repeat the flow on the page', `The baseline has ${diff.result.totals.base} events to compare. Differences appear here as this session is recorded.`]
+      : none && !diff.focus ? ['No differences', `All ${counts.same} events match the baseline.`]
+        : ['Nothing matches the current filters', ''];
+    hint.append(Object.assign(document.createElement('b'), { textContent: title }), Object.assign(document.createElement('p'), { textContent: text }));
+    box.replaceChildren(hint);
+  }
+  box.scrollTop = top;
+  if (focused) [...box.children].find((el) => el.dataset.key === focused)?.focus({ preventScroll: true });
+}
+
+const diffOffset = (e, header) => (e.historical ? 'before' : '+' + (Math.max(0, e.ts - header.startedAt) / 1000).toFixed(1) + 's');
+
+function diffRow(r) {
+  const e = r.cur || r.base;
+  const el = document.createElement('div');
+  el.className = 'row grid';
+  el.dataset.key = diffKey(r);
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
+  // A missing event has no time in this session; its baseline time is in the detail.
+  const t = span('t', r.cur ? diffOffset(r.cur, diff.result.current) : '-');
+  const v = span('v', e.vendor);
+  v.dataset.vendor = e.vendor;
+  const sw = document.createElement('i');
+  sw.style.setProperty('--ink', `var(--v-${e.vendor}, var(--v-generic))`);
+  v.prepend(sw);
+  const text = r.changes.length
+    ? r.changes.map((c) => `${c.path}: ${showValue(c.from)} → ${showValue(c.to)}`).join(', ')
+    : preview(e) ?? '';
+  const c = span('c', { missing: 'Missing', added: 'Added', same: 'Unchanged', changed: '' }[r.status] || summarise(r.changes));
+  c.title = c.textContent;
+  c.dataset.sev = DIFF_SEV[r.status] || 'note';
+  if (DIFF_SEV[r.status]) {
+    el.classList.add('hit');
+    el.style.setProperty('--flag-tint', r.status === 'missing' ? 'var(--bad-tint)' : 'var(--warn-tint)');
+  }
+  el.append(t, v, span('e', e.event), span('p', text), c);
+  const key = diffKey(r);
+  const set = (open) => {
+    el.classList.toggle('open', open);
+    el.setAttribute('aria-expanded', String(open));
+    el.querySelector('.detail')?.remove();
+    if (open) el.append(diffDetail(r));
+    open ? diff.open.add(key) : diff.open.delete(key);
+  };
+  set(diff.open.has(key));
+  el.addEventListener('click', () => set(!el.classList.contains('open')));
+  el.addEventListener('keydown', (ev) => {
+    if (ev.target !== el || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+    ev.preventDefault();
+    set(!el.classList.contains('open'));
+  });
+  return el;
+}
+
+function diffDetail(r) {
+  const { baseline, current } = diff.result;
+  const box = document.createElement('div');
+  box.className = 'detail';
+  box.addEventListener('click', (ev) => ev.stopPropagation());
+  const payload = document.createElement('div');
+  payload.className = 'payload';
+  if (r.changes.length) {
+    const wrap = document.createElement('div');
+    wrap.className = 'changes';
+    const t = document.createElement('table');
+    const head = t.createTHead().insertRow();
+    for (const h of ['Parameter', 'Baseline', 'This session']) head.append(Object.assign(document.createElement('th'), { textContent: h, scope: 'col' }));
+    const body = t.createTBody();
+    for (const c of r.changes) {
+      const tr = body.insertRow();
+      tr.insertCell().textContent = c.path;
+      for (const [value, absent] of [[c.from, c.kind === 'added'], [c.to, c.kind === 'missing']]) {
+        const td = tr.insertCell();
+        td.textContent = absent ? 'not set' : showValue(value);
+        if (absent) td.className = 'none';
+      }
+    }
+    wrap.append(t);
+    payload.append(wrap);
+  } else {
+    const e = r.cur || r.base;
+    payload.append(Object.assign(document.createElement('pre'), { textContent: JSON.stringify({ source: e.source, event: e.event, url: e.url, page: e.page, params: e.params }, null, 2) }));
+  }
+  const side = document.createElement('div');
+  side.className = 'side';
+  const was = r.base && `event ${r.base.seq} (${diffOffset(r.base, baseline)})`;
+  const now = r.cur && `event ${r.cur.seq} (${diffOffset(r.cur, current)})`;
+  const why = document.createElement('p');
+  why.className = 'why';
+  why.textContent = r.status === 'missing' ? `Baseline ${was} has no counterpart in this session.`
+    : r.status === 'added' ? `This session's ${now} has no counterpart in the baseline.`
+      : `Baseline ${was} is paired with this session's ${now}.`;
+  why.textContent += ' Values are shown as exported, with masking.';
+  side.append(why);
+  if (captured(r)) {
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.className = 'ghost';
+    go.textContent = 'Show in Events';
+    go.addEventListener('click', () => reveal(captured(r)));
+    side.append(go);
+  }
+  box.append(payload, side);
+  return box;
+}
+
+for (const btn of $('diffCounts').children) {
+  btn.addEventListener('click', () => {
+    diff.focus = diff.focus === btn.dataset.diff ? null : btn.dataset.diff;
+    for (const b of $('diffCounts').children) b.setAttribute('aria-pressed', String(b.dataset.diff === diff.focus));
+    showDiff(true);
+  });
+}
+$('viewEvents').addEventListener('click', () => showDiff(false));
+$('viewDiff').addEventListener('click', () => showDiff(true));
+$('diffSave').addEventListener('click', () => {
+  refreshDiff();
+  download(compareToMarkdown(diff.result, diff.file), compareFileBase(diff.result) + '.md', 'text/markdown');
+});
+$('diffClose').addEventListener('click', () => {
+  clearTimeout(diff.timer);
+  Object.assign(diff, { file: '', result: null, live: [], focus: null, open: new Set(), timer: 0, cost: 0, painted: '' });
+  state.baseline = null;
+  $('diff').hidden = true;
+  $('diffList').replaceChildren();
+  fail('baseline', '');
+  showDiff(false);
+  $('compare').focus();
 });
 
 // --- boot --------------------------------------------------------------

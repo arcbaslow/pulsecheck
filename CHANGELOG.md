@@ -5,6 +5,8 @@ Pulsecheck is now available on the
 
 ## Unreleased
 
+- Compare the current session with a saved .jsonl: missing, added and changed events and parameters, updated while recording, with a redacted Markdown export. Unsupported schema versions and damaged files are rejected with the reason. See `docs/compare.md`.
+- Keep the shape of email and phone masks when an already exported value is redacted again.
 - Fit the panel to narrow DevTools docks: below 860px the table has three columns, the Check text moves to a second line and wraps, and an expanded row stacks the reason above the JSON. The page and the event list do not scroll sideways from 360px up; vendor chips stay on one line and scroll inside their band.
 - Keep the toolbar on one row from 960px; below 640px the record button shows the dot and timer only. Hide the bar-height legend below 860px.
 - Name the masked fields in the masked-field finding and its reason, and add a Captured / As exported switch above the JSON that tints the lines the export changes.

@@ -5,8 +5,8 @@
 
 import { redactEvent, redactUrl } from './redact.js';
 
-const SCHEMA = 1;
-const TOOL_VERSION = '0.2.1';
+export const SCHEMA = 1;
+export const TOOL_VERSION = '0.2.1';
 
 const CONSENT_KEY = { ga4: 'analytics_storage', gads: 'ad_storage', floodlight: 'ad_storage', meta: 'ad_storage', tiktok: 'ad_storage' };
 
@@ -80,7 +80,7 @@ function replayConsent(events) {
 }
 
 // Identical payloads sent to different streams are separate measurements.
-const streamId = (p) => (p && (p.tid || p.id || p.src || p.counter || p.pixel_code || p.api_key)) || '';
+export const streamId = (p) => (p && (p.tid || p.id || p.src || p.counter || p.pixel_code || p.api_key)) || '';
 
 const VOLATILE = new Set(['sct', 'seg', 'ts', 'random', 'rqm', 'r', 'num', 'timestamp', 'time', 'event_time', 'eid', 'event_id', 'insert_id', 'message_id']);
 const salesTag = (e) => e.vendor === 'floodlight' && (e.params?.qty !== undefined || e.params?.cost !== undefined);
@@ -254,9 +254,9 @@ export function liveChecks(events) {
 
 // --- markdown ----------------------------------------------------------
 const singleLine = (v) => String(v ?? '').replace(/\r\n|[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ');
-const plain = (v) => singleLine(v).replace(/`/g, '&#96;');
+export const plain = (v) => singleLine(v).replace(/`/g, '&#96;');
 const cell = (v) => plain(v).replace(/\|/g, '\\|');
-function code(value) {
+export function code(value) {
   const s = singleLine(value);
   let width = 1;
   for (const run of s.matchAll(/`+/g)) width = Math.max(width, run[0].length + 1);
@@ -264,7 +264,7 @@ function code(value) {
   const pad = /^`|`$/.test(s) ? ' ' : '';
   return fence + pad + s + pad + fence;
 }
-const table = (headers, rows) =>
+export const table = (headers, rows) =>
   [`| ${headers.join(' | ')} |`, `|${headers.map(() => '---').join('|')}|`, ...rows.map((r) => `| ${r.map(cell).join(' | ')} |`)].join('\n');
 
 const dur = (ms) => {
@@ -272,7 +272,7 @@ const dur = (ms) => {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 };
 
-const hostOf = (url) => { try { return new URL(url).host; } catch { return ''; } };
+export const hostOf = (url) => { try { return new URL(url).host; } catch { return ''; } };
 
 export function toMarkdown(session) {
   const { header, events, checks: c } = session;
@@ -356,7 +356,7 @@ export function toMarkdown(session) {
 
 // JSON on one line, undefined dropped, long strings clipped so a single
 // runaway payload cannot swamp the file.
-function oneLine(params) {
+export function oneLine(params) {
   return JSON.stringify(params, (k, v) => {
     if (v === undefined) return undefined;
     if (typeof v === 'string' && v.length > 600) return v.slice(0, 600) + '…[clipped]';

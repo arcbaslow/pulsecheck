@@ -54,7 +54,7 @@ inspect the output without installing the extension.
 
 ## Product work after v0.1
 
-Session diff and tracking-plan diff are more useful differentiators than adding
-dozens of parsers. Add named vendors when they appear in real audits. Adobe and
+Session diff is in the panel (see [compare.md](compare.md)). Tracking-plan diff is
+the next more useful differentiator than adding dozens of parsers. Add named vendors when they appear in real audits. Adobe and
 Tealium are the largest visible coverage gaps, but they should not delay fixes
 to redaction or Chrome integration testing.
