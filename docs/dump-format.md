@@ -5,6 +5,9 @@ depend on it. Breaking changes bump `schema` and get a migration note here.
 
 ## Migrations
 
+**Unreleased, hits before the consent default.** Schema stays `1`. The
+optional `beforeConsentDefault` event field and `checks.early` are additive.
+
 **2026-10-29, capture metadata and checks.** Schema stays `1`. Optional
 `historical` and `truncated` event flags and `capture.dropped` /
 `capture.truncated` counters are additive; absent counters mean zero.
@@ -77,6 +80,7 @@ Page labels alone cannot reconstruct consent from an older dump.
 | `redacted` | bool | true if the redaction pass masked anything in this line |
 | `raw` | string? | only for `vendor:"unparsed"` - body redacted before the 4 KB clip (4,096 characters) |
 | `regionDependentConsent` | string[]? | Consent keys whose effective default depends on an unknown region. These keys are omitted from `consent`. |
+| `beforeConsentDefault` | object? | `{key, seq, gap, regionDependent?}`: the hit left `gap` ms before the event at `seq` set a default denying `key`. `regionDependent:true` if only some regions are denied. See [the rule](#hits-before-the-consent-default) |
 | `historical` | true? | pre-recording dataLayer entry, snapshotted at panel open; timeline displays `before`, consent commands still apply to later events |
 | `truncated` | true? | tap clipped payload at 200 keys/items or depth 6; omitted unless set |
 
@@ -200,6 +204,25 @@ in `checks.consent`. These are observations; legal interpretation belongs
 to the analysis skill. Metrica and Amplitude are outside Consent Mode and
 are judged by the skill from the timeline. Other checks report masked PII
 locations and unparsed/generic counts.
+
+### Hits before the consent default
+
+`checks.early` entries are `{seq, vendor, event, key, defaultSeq, gap,
+regionDependent, gcs}`. Google requires the default
+[before any command that sends measurement data](https://developers.google.com/tag-platform/security/guides/consent).
+A hit is reported only when all of these hold:
+
+- the first consent command its document gave for the storage it answers to is
+  a `default` recorded live, at least 2 ms after the hit started;
+- that default denies the storage, everywhere or in some regions; and
+- the hit's own `gcs` does not already say denied.
+
+No default, a granted default, an unmatched document and a default recovered
+from the pre-recording snapshot (its real time is unknown) produce no finding.
+Neither does a document with a gap in its record from Clear, a pause or
+dropped pushes, because an earlier default may be missing. Markdown says
+`not checked` when no default was captured while recording. Region-dependent
+hits are listed but left out of the headline count.
 
 This is the file you hand to an LLM, and it is the primary v0.1 output: it
 is self-contained, so a dump is legible and analysable without any tooling.

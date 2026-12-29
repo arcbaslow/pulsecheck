@@ -53,7 +53,8 @@ The manifest requests no extension permissions.
 The pulse strip draws every event on one time axis, with page loads and
 findings marked; hover a bar for details or click it to open the row. Live
 checks count duplicates, consent issues and masked fields as you record; the
-consent count leaves out cookieless pings that Consent Mode allows. Click a check to see the rows behind it; the expanded row says
+consent count includes hits sent before the page's consent default and leaves
+out cookieless pings that Consent Mode allows. Click a check to see the rows behind it; the expanded row says
 what was found and why it matters.
 
 Recording starts when the panel opens and ends when DevTools closes. Optional

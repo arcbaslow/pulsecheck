@@ -289,7 +289,7 @@ Applied as `:root.dark` when `chrome.devtools.panels.themeName` is `dark`; the p
 
 ## Layout
 
-Full-height flex column inside the DevTools frame. Bands from top: toolbar (`#bar`, 7px 10px padding, wraps), overview (pulse strip plus a 280px checks column), vendor chips, capture error banner, table header, scrolling event list. Each band ends with a 1px `line` border.
+Full-height flex column inside the DevTools frame. Bands from top: toolbar (`#bar`, 7px 10px padding, wraps), the undo band for 60 seconds after Clear, overview (pulse strip plus a 280px checks column), vendor chips, capture error banner, table header, scrolling event list. Each band ends with a 1px `line` border.
 
 - **Toolbar order:** record toggle, Clear, API context, scenario field (`flex: 1 1 120px`), filter field (`1 1 120px`, max 240px), then event count and export actions pushed right. Both fields shrink to 120px before anything wraps, so the toolbar is one row from 960px. Save .md is the only filled button.
 - **Pulse strip:** 108px tall, 14px side padding, canvas drawn at device pixel ratio. Page labels at 14px from top, bars grow upward from a baseline 26px above the bottom, tick labels below, finding marks (4px squares) just under the baseline.
@@ -343,11 +343,14 @@ Quiet, flat, and dense.
 - **Page header:** sticky, `bg`, 600 page number plus mono path in `text-2`.
 - **Row:** 24px minimum, hairline divider, vendor swatch and name in `text-2`, event name 500, parameters mono truncated with an ellipsis, Check column text coloured by severity (bad, warn, note in `text-3`). A masked-field finding names the first masked path (`Masked in export: user.email`, then `and N more`).
 - **States:** hover `surface`; finding rows tinted from their severity; open row `blue-tint` with the detail view below.
-- **Detail:** JSON block (`json` fill, hairline, 8px corners, max 360px tall) beside a side column (200 to 280px) with the plain-language reason and ghost actions. Go to links jump to the paired duplicate or, for a consent finding, to the consent command that denied the storage (`Go to consent at +0.0s`).
+- **Detail:** JSON block (`json` fill, hairline, 8px corners, max 360px tall) beside a side column (200 to 280px) with the plain-language reason and ghost actions. Go to links jump to the paired duplicate or, for a consent finding, to the consent command that denied the storage (`Go to consent at +0.0s`). A hit sent before the default links forward to that default.
 - **Payload view:** when an event has masked values, two 26px buttons above the JSON, Captured and As exported, with `aria-pressed`. The pressed one is a `bg` button with a `line-strong` border; the other is borderless `text-2`. Lines that differ between the two views carry a `warn-tint` band.
 
 ### Popover
 API context confirm: 320px, 12px corners, hairline border, popover shadow, 14px 600 title, `text-2` body, right-aligned ghost then primary action.
+
+### Undo band
+`surface` band under the toolbar with a hairline: what was cleared in `text-2` (`Cleared 14 events`) and a ghost Undo. It is a status, not a warning, so it takes no semantic colour.
 
 ### Pulse strip (signature)
 Canvas timeline. Each event is a 3px bar in its vendor colour; bar height by source (network 100%, consent 72%, dataLayer 52%, API request 30%). Events within 4px stack upward with a 2px gap; a slot too crowded to fit drops the gap and scales its bars to the plot height. Page boundaries are dashed `text-3` verticals with the page label in `text-2`. Filtered-out events drop to 0.22 opacity. The selected event is drawn in `text` (ink) on a 9px `blue-tint` column, so selection never reads as a GA4 bar. A 4px square under the baseline marks a slot with a warning (`warn-mark`) or a failure (`bad-mark`). Tick labels are mono 11px `text-3`. The legend under the checks explains bar height.

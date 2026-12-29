@@ -28,18 +28,66 @@ function consentState(params = {}) {
     (key === 'region' && Array.isArray(value) && value.every((v) => typeof v === 'string'))));
 }
 
+// HAR start times and page clocks agree to about 2 ms (see matchDocument in
+// panel.js), so a smaller gap does not establish which came first.
+const ORDER_SLACK_MS = 2;
+
+// The default each document set first, per consent key. A key is left out when
+// an update came first, or when the first command is a snapshot from before
+// recording: its time is the snapshot time, so what preceded it is unknown.
+function firstDefaults(ordered) {
+  const documents = new Map();
+  for (const e of ordered) {
+    if (e.source !== 'consent' || typeof e.documentId !== 'string' || !e.documentId) continue;
+    if (!documents.has(e.documentId)) documents.set(e.documentId, new Map());
+    const keys = documents.get(e.documentId);
+    const isDefault = e.event === 'consent_default';
+    for (const [key, value] of Object.entries(consentState(e.params))) {
+      if (!CONSENT_TYPES.has(key)) continue;
+      if (!keys.has(key)) keys.set(key, { command: e, usable: isDefault && !e.historical, open: true, regional: new Set() });
+      const first = keys.get(key);
+      if (!isDefault) first.open = false;
+      if (!first.open) continue;
+      if (Object.hasOwn(e.params, 'region')) first.regional.add(value);
+      else first.fallback ??= value;
+    }
+  }
+  return documents;
+}
+
+// A hit that left before its document set a default that denies the storage it
+// answers to. Without such a default there is nothing to be early for, a
+// granted default would have changed nothing, and a hit whose own gcs already
+// says denied knew the state from a source the dataLayer does not show.
+function beforeDefault(e, defaults, seqOf) {
+  const key = consentKey(e);
+  const first = key && defaults.get(e.documentId)?.get(key);
+  if (!first?.usable || first.command.ts - e.ts < ORDER_SLACK_MS) return;
+  const values = new Set([first.fallback, ...first.regional]);
+  if (!values.has('denied') || decodeGcs(e.params?.gcs)?.[key] === 'denied') return;
+  return { key, seq: seqOf.get(first.command), gap: first.command.ts - e.ts, ...(values.size > 1 && { regionDependent: true }) };
+}
+
 // A regional default is evidence about a possible location. Only stamp a
 // storage value when all observed possibilities, including the fallback, agree.
-function replayConsent(events) {
+// Documents in `partialDocuments` have a gap in their record (Clear, a pause,
+// dropped pushes), so an earlier default may be missing from it.
+function replayConsent(events, partialDocuments = new Set()) {
   const documents = new Map();
-  return [...events].sort((a, b) => a.ts - b.ts || a.seq - b.seq).map((e, i) => {
+  const ordered = [...events].sort((a, b) => a.ts - b.ts || a.seq - b.seq);
+  const defaults = firstDefaults(ordered);
+  const seqOf = new Map(ordered.map((e, i) => [e, i + 1]));
+  return ordered.map((e, i) => {
     const stamped = { ...e, seq: i + 1 };
     delete stamped.consent;
     delete stamped.regionDependentConsent;
+    delete stamped.beforeConsentDefault;
     // Capture-only evidence. Missing IDs never form a shared document.
     delete stamped.documentId;
     const id = e.documentId;
     if (typeof id !== 'string' || !id) return stamped;
+    const early = partialDocuments.has(id) ? undefined : beforeDefault(e, defaults, seqOf);
+    if (early) stamped.beforeConsentDefault = early;
     if (!documents.has(id)) {
       if (e.source !== 'consent') return stamped;
       documents.set(id, {
@@ -149,9 +197,9 @@ function duplicateSuspects(events) {
  * and `seq` is assigned last - leaving file order, time order and seq order
  * identical in both outputs.
  */
-export function buildSession({ startedAt, page, notes = '', userAgent = '', events, capture = {} }) {
+export function buildSession({ startedAt, page, notes = '', userAgent = '', events, capture = {}, partialDocuments }) {
   const hits = [];
-  const ordered = replayConsent(events);
+  const ordered = replayConsent(events, partialDocuments);
   const dupes = duplicateSuspects(ordered);
   const out = ordered.map((e) => {
     const stamped = { ...e };
@@ -243,12 +291,16 @@ function consentObservations(events) {
       const kind = ['meta', 'tiktok'].includes(e.vendor) ? 'ungated' : claim === 'denied' ? 'cookieless' : claim === 'granted' ? 'mismatch' : 'unsigned';
       return { seq: e.seq, vendor: e.vendor, event: e.event, key, kind, gcs };
     });
-  return { consent, regionDependent };
+  const early = events.filter((e) => e.beforeConsentDefault).map((e) => {
+    const { key, seq: defaultSeq, gap, regionDependent: regional = false } = e.beforeConsentDefault;
+    return { seq: e.seq, vendor: e.vendor, event: e.event, key, defaultSeq, gap, regionDependent: regional, gcs: e.params?.gcs };
+  });
+  return { consent, regionDependent, early };
 }
 
 // Same ordering, consent replay and rules as buildSession, without redaction.
-export function liveChecks(events) {
-  const ordered = replayConsent(events);
+export function liveChecks(events, partialDocuments) {
+  const ordered = replayConsent(events, partialDocuments);
   return { dupes: duplicateSuspects(ordered), ...consentObservations(ordered) };
 }
 
@@ -310,6 +362,12 @@ export function toMarkdown(session) {
       const description = { cookieless: 'cookieless ping, expected', mismatch: 'the hit claims consent the page did not grant', unsigned: o.gcs ? 'unrecognised gcs on the hit' : 'no gcs on the hit', ungated: 'not gated by Consent Mode' }[o.kind];
       return `  - seq ${o.seq}: ${o.vendor} ${code(o.event)}, ${o.key}=denied${o.gcs ? ', gcs=' + plain(o.gcs) : ''}: ${description}`;
     }).join('\n') : ''));
+  const early = c.early.filter((o) => !o.regionDependent).length;
+  const liveDefault = events.some((e) => e.event === 'consent_default' && e.source === 'consent' && !e.historical);
+  L.push(!liveDefault && !c.early.length
+    ? '- Hits before the consent default: **not checked** (no consent default was captured while recording)'
+    : `- Hits before the consent default: **${early}**` + (c.early.length > early ? `, region-dependent: **${c.early.length - early}**` : '') +
+      c.early.slice(0, 20).map((o) => `\n  - seq ${o.seq}: ${o.vendor} ${code(o.event)}, sent ${o.gap}ms before the default at seq ${o.defaultSeq} set ${o.key}=denied${o.regionDependent ? ' for some regions' : ''}${o.gcs ? ', gcs=' + plain(o.gcs) : ''}`).join(''));
   if (c.regionDependent?.length) {
     L.push(`- Region-dependent consent (effective region unknown): **${c.regionDependent.length}**`);
     for (const o of c.regionDependent.slice(0, 20)) L.push(`  - seq ${o.seq}: ${o.vendor} ${code(o.event)}, ${o.key}`);

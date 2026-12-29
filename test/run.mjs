@@ -1415,6 +1415,57 @@ t('document replay isolates reloads, regional evidence and late completions', ()
   assert.equal(s.events.at(-1).params.gcs, 'G111');
 });
 
+for (const [name, commands, hit, want, partial] of [
+  ['a claimed grant 49 ms before a denied default', [['default', 1049, 'denied']], {}, { gap: 49, regionDependent: false }],
+  ['no gcs on the hit', [['default', 1049, 'denied']], { params: {} }, { gap: 49, regionDependent: false }],
+  ['Meta does not read Consent Mode', [['default', 1049, 'denied']], { vendor: 'meta', params: {} }, { gap: 49, regionDependent: false }],
+  ['denied everywhere, regions included', [['default', 1040, 'denied', ['DE']], ['default', 1049, 'denied']], {}, { gap: 40, regionDependent: false }],
+  ['denied in some regions only', [['default', 1040, 'denied', ['DE']], ['default', 1049, 'granted']], {}, { gap: 40, regionDependent: true }],
+  ['a later update does not excuse it', [['default', 1049, 'denied'], ['update', 1100, 'granted']], {}, { gap: 49, regionDependent: false }],
+  ['no consent commands at all', [], {}],
+  ['an update but never a default', [['update', 1049, 'denied']], {}],
+  ['a granted default', [['default', 1049, 'granted']], {}],
+  ['the hit already claims denied', [['default', 1049, 'denied']], { params: { gcs: 'G100' } }],
+  ['the default came first', [['default', 900, 'denied'], ['default', 1049, 'denied']], {}],
+  ['a snapshot default has no known time', [['default', 1049, 'denied', undefined, true]], {}],
+  ['a live default repeating a snapshot one', [['default', 1049, 'denied', undefined, true], ['default', 1200, 'denied']], {}],
+  ['a gap inside clock precision', [['default', 1001, 'denied']], {}],
+  ['another document', [['default', 1049, 'denied']], { documentId: 'other' }],
+  ['an unmatched hit', [['default', 1049, 'denied']], { documentId: undefined }],
+  ['a vendor outside the consent checks', [['default', 1049, 'denied']], { vendor: 'metrica' }],
+  ['a document with a gap in its record', [['default', 1049, 'denied']], {}, undefined, new Set(['doc'])],
+]) {
+  t('hit before the consent default: ' + name, () => {
+    const events = [
+      { documentId: 'doc', seq: 1, ts: 1000, source: 'network', vendor: 'ga4', event: 'page_view', params: { gcs: 'G111' }, page: 'https://x.test/', beforeConsentDefault: 'forged', ...hit },
+      ...commands.map(([action, ts, value, region, historical], i) => ({
+        documentId: 'doc', seq: i + 2, ts, source: 'consent', vendor: 'consent', event: 'consent_' + action,
+        params: { analytics_storage: value, ad_storage: value, ...(region && { region }) }, page: 'https://x.test/', ...(historical && { historical }),
+      })),
+    ];
+    const s = buildSession({ startedAt: 0, page: '', events, partialDocuments: partial });
+    assert.deepEqual(liveChecks(events, partial).early, s.checks.early);
+    const line = JSON.parse(toJsonl(s).split('\n').find((l) => l.includes('page_view')));
+    const md = toMarkdown(s);
+    if (!want) {
+      assert.deepEqual(s.checks.early, []);
+      assert.equal(line.beforeConsentDefault, undefined);
+      assert.ok(!md.includes('before the default at seq'));
+      const live = commands.some(([action, , , , historical]) => action === 'default' && !historical);
+      assert.match(md, live ? /before the consent default: \*\*0\*\*/ : /before the consent default: \*\*not checked\*\*/);
+      return;
+    }
+    const key = hit.vendor === 'meta' ? 'ad_storage' : 'analytics_storage';
+    assert.equal(s.checks.early.length, 1);
+    const { gap, regionDependent, defaultSeq } = s.checks.early[0];
+    assert.deepEqual({ gap, regionDependent, defaultSeq, key: s.checks.early[0].key }, { ...want, defaultSeq: 2, key });
+    assert.deepEqual(line.beforeConsentDefault, { key, seq: 2, gap, ...(regionDependent && { regionDependent }) });
+    assert.match(md, new RegExp(`before the consent default: \\*\\*${regionDependent ? 0 : 1}\\*\\*`));
+    assert.ok(md.includes(`sent ${gap}ms before the default at seq 2 set ${key}=denied`));
+    assert.deepEqual(s.checks.consent, [], 'one hit, one finding');
+  });
+}
+
 t('live checks match the export checks', () => {
   const t0 = 1754812800000;
   const page = 'https://shop.example/cart';

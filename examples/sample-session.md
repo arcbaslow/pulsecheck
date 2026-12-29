@@ -22,6 +22,7 @@ Detection is incomplete; review before sharing. Scenario notes and the user-agen
   - `["ga4","G-DEMO123","purchase","A-1042"]` - seq 9 and 10, 100ms apart (order id A-1042 repeated)
 - Consent observations: **1** (storage denied), expected cookieless pings: **0**
   - seq 6: meta `InitiateCheckout`, ad_storage=denied: not gated by Consent Mode
+- Hits before the consent default: **not checked** (no consent default was captured while recording)
 - Sensitive fields (masked): **0**
 - Not recognised by any parser: **0**, caught by the generic parser: **0**
 

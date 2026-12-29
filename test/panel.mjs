@@ -19,6 +19,8 @@ function setup(realClock) {
   // The real tap timestamps pushes in its own frame. A synthetic 1970
   // panel start makes the timeline draw half a million hourly ticks per frame.
   if (!realClock) Date.now = () => fixture.now;
+  const setTimer = window.setTimeout;
+  window.setTimeout = (fn, ms, ...rest) => (ms === 60000 ? (fixture.expire = fn, 0) : setTimer(fn, ms, ...rest));
   window.setInterval = (fn, ms) => { if (ms === 500) fixture.poll = fn; };
   window.chrome ??= {};
   chrome.devtools = {
@@ -99,6 +101,73 @@ async function scenario() {
   click('md');
   check((await fixture.blob.text()).includes('Region-dependent consent (effective region unknown): **1**'), 'regional Markdown');
 
+}
+
+async function undoClear() {
+  const $ = id => document.getElementById(id);
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const hit = (start, name) => fixture.finish({
+    startedDateTime: new Date(start).toISOString(),
+    request: { method: 'GET', url: fixture.url.replace('purchase', name).replace('ORDER', name) },
+  });
+  const push = (ts, msg) => {
+    fixture.poll();
+    fixture.reply(JSON.stringify({ items: [{ ts, msg, layer: 'dataLayer' }], documentId: fixture.documentId, page: 'https://example.test/' }));
+  };
+  const denied = ['consent', 'default', { analytics_storage: 'denied' }];
+  const num = () => document.querySelector('.check[data-check="consent"] .num').textContent;
+  const settle = () => new Promise(resolve => setTimeout(resolve, 500));
+  const read = async () => {
+    $('jsonl').click();
+    return (await fixture.blob.text()).trim().split('\n').map(line => JSON.parse(line));
+  };
+  const names = rows => rows.slice(1).map(e => e.event).join();
+
+  $('clear').click();
+  check($('undoBar').hidden, 'nothing to undo in an empty session');
+  fixture.now = 13000;
+  fixture.documentId = 'fresh';
+  fixture.names = ['page_view', 'early'].map(n => fixture.url.replace('purchase', n).replace('ORDER', n));
+  hit(12500, 'page_view');
+  push(12549, denied);
+  await settle();
+  check(num() === '1', 'early hit counted: ' + num());
+  const row = document.querySelector('#list .row.hit');
+  check(row.querySelector('.c').textContent === 'Sent before consent default', 'early flag');
+  row.click();
+  check(row.querySelector('.why').textContent.includes('49 ms before'), 'early reason');
+  check(row.querySelector('.refs button').textContent.startsWith('Go to consent at'), 'early link');
+  const before = await read();
+  check(before[1].beforeConsentDefault.gap === 49, 'early JSONL');
+
+  fixture.now = 14000;
+  $('clear').click();
+  check(!$('undoBar').hidden && $('undoText').textContent === 'Cleared 2 events', 'undo offered');
+  check(!document.querySelector('#list .row') && num() === '0', 'cleared');
+  $('clear').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+  $('clear').click();
+  check(!$('undoBar').hidden, 'clearing an empty session keeps the undo');
+  hit(13900, 'late'); // started before Clear, finished after it
+  fixture.now = 15000;
+  hit(14600, 'after');
+  push(14700, denied); // the site repeats its default; the first one was cleared
+  await settle();
+  check(names(await read()) === 'after,consent_default', 'new session only');
+  check(num() === '0', 'a cleared default is not a missing one');
+  $('undo').focus();
+  $('undo').click();
+  check($('undoBar').hidden && document.activeElement === $('clear'), 'undo bar closes and focus stays');
+  const rows = await read();
+  check(names(rows) === 'page_view,consent_default,late,after,consent_default', 'merged: ' + names(rows));
+  check(rows[0].startedAt === before[0].startedAt, 'clock restored');
+  check(rows.slice(1).every((e, i) => e.seq === i + 1), 'renumbered');
+  await settle();
+  check(document.querySelectorAll('#list .row').length === 5 && $('count').textContent === '5 events', 'rows restored');
+  check(document.querySelector('#list .row.open .e').textContent === 'page_view', 'open row restored');
+
+  $('clear').click();
+  fixture.expire();
+  check($('undoBar').hidden && names(await read()) === '', 'undo expires');
 }
 
 async function documents() {
@@ -290,5 +359,6 @@ async function run(name, test, extra = [], hash = '') {
 
 await run('Document replay', documents);
 await run('Clear panel regression', scenario);
+await run('Undo Clear and early hits', undoClear);
 await run('Narrow panel', layout, ['--window-size=411,700'], '#narrow');
 await run('Wide panel', layout, ['--window-size=1100,700']);

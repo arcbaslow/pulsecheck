@@ -55,7 +55,9 @@ included in the extension.
 
 A session is held in the memory of the DevTools panel. It is discarded when
 DevTools is closed, when the extension is reloaded, or when the user clears the
-timeline.
+timeline. After Clear, the removed session stays in the same memory for up to 60
+seconds so that the user can undo it, and is then discarded. Clearing a new
+session within that time discards the earlier copy.
 
 The inspected page also holds a temporary buffer of data layer messages. The
 panel drains it every 500 ms while recording. Pausing or closing the panel
