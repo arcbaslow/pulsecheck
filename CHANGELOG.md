@@ -3,6 +3,12 @@
 Pulsecheck is now available on the
 [Chrome Web Store](https://chromewebstore.google.com/detail/pulsecheck-tracking-audit/fcdnmpffnfcbfhkokkfnilicjbpjdmnp).
 
+## Unreleased
+
+- Restyle the panel and the popup with the Material 3 colours, shapes and type scale that Chrome DevTools uses, in light and dark: pill buttons, filter chips, a segmented payload switch, sentence-case column headers and 12px text. Rows are 24px instead of 26px.
+- Lighten the consent, Meta and Amplitude colours in the dark theme, raise the contrast of secondary text and show pressed buttons in forced-colours mode.
+- Stop the vendor chips from being cut off below 860px when the event list is long.
+
 ## 0.2.2 - 2026-12-29
 
 - Fit the panel to narrow DevTools docks: below 860px the table has three columns, the Check text moves to a second line and wraps, and an expanded row stacks the reason above the JSON. The page and the event list do not scroll sideways from 360px up; vendor chips stay on one line and scroll inside their band.
