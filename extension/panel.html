@@ -216,6 +216,11 @@
     font-weight: 600;
   }
   .page .path { font-family: var(--mono); font-size: 12px; font-weight: 400; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .page[hidden], .row[hidden] { display: none; }
+  .chunk { content-visibility: auto; }
+  .chunk.wait { content-visibility: hidden; }
+  .chunk[hidden] { display: none; }
+  .chunk:has(> .row.open) { content-visibility: visible; }
   .row { min-height: 24px; padding-top: 3px; padding-bottom: 3px; border-bottom: 1px solid var(--line); cursor: pointer; }
   .row:hover { background: var(--surface); }
   .row.open { background: var(--blue-tint); }
