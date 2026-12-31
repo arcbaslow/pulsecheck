@@ -18,6 +18,10 @@ format. Input, either form (see docs/dump-format.md):
 Optional second input: a tracking plan (JSON Schema from figma-taxonomy-gen
 or a markdown plan).
 
+Optional third input: `pulsecheck-<host>-<date>-plan.md`, the panel's own check
+of the session against a plan. Use its coverage and `seq` numbers as a starting
+point; the dump and the plan stay the source.
+
 ## Procedure
 
 1. **Validate**: for JSONL, line 1 is a `type:"session"` header with

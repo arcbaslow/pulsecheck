@@ -11,6 +11,7 @@ extension/                             # loads unpacked as-is, no build step
 ├── devtools.html / devtools.js        # registers the panel
 ├── panel.html / panel.js              # UI + session state (owns everything)
 ├── parsers.js                         # vendor table + dataLayer message parser
+├── plan.js                            # tracking plan reader and check
 ├── redact.js                          # PII masking, runs before export
 ├── export.js                          # session.md + session.jsonl
 ├── compare.js                         # baseline .jsonl vs current session (docs/compare.md)

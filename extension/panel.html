@@ -209,6 +209,20 @@
   .check[data-state="warn"] .num { background: var(--warn-tint); color: var(--warn); }
   .check[data-state="bad"] .num { background: var(--bad-tint); color: var(--bad); }
   .check .lbl { flex: 1; text-align: left; }
+  #planLoad { justify-content: flex-start; height: 26px; padding: 0 8px; }
+  #plan { flex: none; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+  #planBar { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+  #planBar button { height: 26px; padding: 0 8px; }
+  #planToggle svg { width: 16px; height: 16px; flex: none; transition: transform .12s ease-out; }
+  #planToggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+  #planName { flex: 1 1 160px; min-width: 0; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #planList { max-height: min(220px, 30vh); margin: 4px 0 2px; overflow: auto; }
+  #planList p { margin: 0 8px 6px; max-width: 100ch; color: var(--text-2); }
+  #planList ul { list-style: none; margin: 0; padding: 0; columns: 340px; column-gap: 24px; }
+  #planList li { display: flex; gap: 10px; align-items: baseline; justify-content: space-between; min-height: 24px; padding: 2px 8px; break-inside: avoid; }
+  #planList li > span:first-child { min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
+  #planList li > span:last-child { flex: none; color: var(--text-2); }
+  #planList li button { height: 20px; padding: 0 6px; }
   .legend { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; margin: 2px 8px 0; color: var(--text-3); font-size: 11px; line-height: 15px; }
   .legend span { display: inline-flex; align-items: baseline; gap: 5px; }
   .legend i { display: inline-block; width: 3px; background: var(--line-strong); }
@@ -386,10 +400,22 @@
       <button class="check" data-check="dupe" aria-pressed="false" title="Show each repeated hit and the hit it repeats"><span class="num"><span>0</span></span><span class="lbl">Duplicates</span></button>
       <button class="check" data-check="consent" aria-pressed="false" title="Hits sent while the consent they answer to was denied, or before the page set a default that denies it, excluding cookieless pings that Consent Mode allows; the export lists every observation"><span class="num"><span>0</span></span><span class="lbl">Consent issues</span></button>
       <button class="check" data-check="pii" aria-pressed="false" title="Show events with fields that are masked in the export"><span class="num"><span>0</span></span><span class="lbl">Masked fields</span></button>
+      <button class="check" data-check="plan" aria-pressed="false" title="Show hits that do not match the tracking plan: unplanned names, missing properties, wrong types and values" hidden><span class="num"><span>0</span></span><span class="lbl">Plan issues</span></button>
+      <button id="planLoad" class="ghost" title="Load a tracking plan as JSON or CSV and check the session against it">Check against a plan</button>
       <p class="legend" title="Bar height shows the source of each event"><span><i style="height: 10px"></i>network hit</span><span><i style="height: 7px"></i>consent</span><span><i style="height: 5px"></i>dataLayer</span></p>
     </div>
   </section>
   <div id="chips" role="group" aria-label="Vendors"></div>
+  <section id="plan" aria-label="Tracking plan" hidden>
+    <div id="planBar">
+      <button id="planToggle" class="ghost" aria-expanded="false" aria-controls="planList"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg><span id="planSeen"></span></button>
+      <span id="planName"></span>
+      <button id="planSave" class="ghost" title="Whole session; the filter is not applied. Same redaction as Save .md">Save plan check .md</button>
+      <button id="planClose" class="ghost" title="Remove the plan; the recording is kept">Remove plan</button>
+    </div>
+    <div id="planList" hidden></div>
+  </section>
+  <input id="planFile" type="file" accept=".json,.csv,.tsv" aria-label="Tracking plan file" hidden>
   <div id="err" role="status"></div>
   <section id="diff" aria-label="Comparison with a baseline" hidden>
     <div class="views" role="group" aria-label="View"><button id="viewEvents" type="button" aria-pressed="false">Events</button><button id="viewDiff" type="button" aria-pressed="true">Comparison</button></div>

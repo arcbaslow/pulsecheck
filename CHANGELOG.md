@@ -9,6 +9,7 @@ Pulsecheck is now available on the
 - Offer Undo for 60 seconds after Clear. Undo puts the cleared session back and keeps what was recorded since. A double-click on Clear counts once.
 - Compare the current session with a saved .jsonl: missing, added and changed events and parameters, updated while recording, with a redacted Markdown export. Unsupported schema versions and damaged files are rejected with the reason. See `docs/compare.md`.
 - Keep the shape of email and phone masks when an already exported value is redacted again.
+- Check the session against a tracking plan in JSON or CSV: planned events not seen, unplanned names, missing properties, wrong types and disallowed values, updated while recording, with a redacted Markdown export. See `docs/tracking-plan.md`.
 - Restyle the panel and the popup with the Material 3 colours, shapes and type scale that Chrome DevTools uses, in light and dark: pill buttons, filter chips, a segmented payload switch, sentence-case column headers and 12px text. Rows are 24px instead of 26px.
 - Lighten the consent, Meta and Amplitude colours in the dark theme, raise the contrast of secondary text and show pressed buttons in forced-colours mode.
 - Stop the vendor chips from being cut off below 860px when the event list is long.

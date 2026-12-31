@@ -2,6 +2,7 @@
 // Nothing is persisted, nothing leaves the machine. Closing DevTools ends the
 // session on purpose: this is a recorder you run, not always-on surveillance.
 
+import { parsePlan, checkPlan, planToMarkdown, findingText, findingReason, STATUS_TEXT } from './plan.js';
 import { parse, toRequest, parseDataLayer } from './parsers.js';
 import { buildSession, liveChecks, toMarkdown, toJsonl, fileBase } from './export.js';
 import { redactEvent } from './redact.js';
@@ -735,6 +736,7 @@ function runChecks() {
     put(e, 'pii', 'warn', 'Masked in export: ' + first + (byPath.size > 1 ? ` and ${byPath.size - 1} more` : ''),
       `The export masks ${named}. Check whether the site should send it at all.`);
   }
+  runPlan(ordered, put);
   state.flags = flags;
   setCheck('dupe', c.dupes.length, 'warn');
   setCheck('consent', consent, 'bad');
@@ -773,6 +775,110 @@ for (const btn of document.querySelectorAll('#checks .check')) {
     refilter();
   });
 }
+
+// --- tracking plan -----------------------------------------------------
+// The plan stays loaded across Clear, so the usual loop is: load it once, then
+// record one scenario after another.
+const plan = { file: '', rules: null, result: null, load: 0, painted: '' };
+const MAX_PLAN = 5 * 1024 * 1024;
+const planCheck = document.querySelector('.check[data-check="plan"]');
+
+function runPlan(ordered, put) {
+  if (!plan.rules) return;
+  plan.result = checkPlan(plan.rules, ordered);
+  const { findings } = plan.result;
+  for (const f of findings) put(ordered[f.seq - 1], 'plan', 'warn', findingText(f), findingReason(f, ordered[f.seq - 1]));
+  setCheck('plan', findings.length, 'warn');
+  // A green zero would claim a check that has not run on any hit yet.
+  if (!plan.result.held.length) planCheck.dataset.state = '';
+  paintPlan(ordered);
+}
+
+function paintPlan(ordered) {
+  const { coverage, seen, held, notes } = plan.result;
+  $('planSeen').textContent = `${seen} of ${coverage.length} planned events seen`;
+  if ($('planList').hidden) return;
+  const painted = JSON.stringify([state.startedAt, coverage, held, notes]);
+  if (painted === plan.painted) return;
+  plan.painted = painted;
+  const top = $('planList').scrollTop;
+  const focused = document.activeElement?.closest?.('#planList li')?.dataset.name;
+  const about = document.createElement('p');
+  about.textContent = [held.length ? `Checked: ${held.join(', ')}.` : 'No sender has sent a planned event yet, so nothing is checked.', ...notes].join(' ');
+  const ul = document.createElement('ul');
+  const rank = { unseen: 0, pushed: 1, seen: 2 };
+  for (const c of [...coverage].sort((a, b) => rank[a.status] - rank[b.status])) {
+    const li = document.createElement('li');
+    li.dataset.name = c.name;
+    const status = span('', STATUS_TEXT[c.status] + (c.problems ? `, ${c.problems} with problems` : ''));
+    if (c.first) {
+      const e = ordered[c.first - 1];
+      const go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'ghost';
+      go.textContent = 'Go to ' + (e.historical ? 'snapshot' : offset(e));
+      go.setAttribute('aria-label', `${go.textContent}, ${c.name}`);
+      go.addEventListener('click', () => reveal(e));
+      status.append(' ', go);
+    }
+    li.append(span('', c.name), status);
+    ul.append(li);
+  }
+  $('planList').replaceChildren(about, ul);
+  $('planList').scrollTop = top;
+  if (focused) [...ul.children].find((li) => li.dataset.name === focused)?.querySelector('button')?.focus({ preventScroll: true });
+}
+
+function showPlan(on) {
+  $('plan').hidden = !on;
+  planCheck.hidden = !on;
+  $('planLoad').hidden = on;
+}
+
+$('planLoad').addEventListener('click', () => $('planFile').click());
+$('planFile').addEventListener('change', async (ev) => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  const load = ++plan.load;
+  let rules;
+  let problem = '';
+  try {
+    if (file.size > MAX_PLAN) throw new Error('The file is over 5 MB');
+    rules = parsePlan(await file.text().catch(() => { throw new Error('The file could not be read'); }));
+  } catch (err) {
+    problem = err.message;
+  }
+  ev.target.value = ''; // picking the same file again must fire change
+  if (load !== plan.load) return;
+  fail('plan', problem && `Could not load ${file.name}: ${problem}`);
+  if (problem) return;
+  Object.assign(plan, { file: file.name, rules, painted: '' });
+  $('planName').textContent = file.name;
+  $('planName').title = file.name;
+  showPlan(true);
+  runChecks();
+  $('planToggle').focus();
+});
+$('planToggle').addEventListener('click', () => {
+  const open = $('planList').hidden;
+  $('planList').hidden = !open;
+  $('planToggle').setAttribute('aria-expanded', String(open));
+  if (open) runChecks();
+});
+$('planSave').addEventListener('click', () => save((s) => {
+  const ordered = [...state.events].sort((a, b) => a.ts - b.ts || a.seq - b.seq);
+  return planToMarkdown(s, checkPlan(plan.rules, ordered), plan.file);
+}, '-plan.md', 'text/markdown'));
+$('planClose').addEventListener('click', () => {
+  if (state.focus === 'plan') planCheck.click();
+  Object.assign(plan, { file: '', rules: null, result: null, painted: '' });
+  $('planList').replaceChildren();
+  $('planList').hidden = true;
+  $('planToggle').setAttribute('aria-expanded', 'false');
+  showPlan(false);
+  runChecks();
+  $('planLoad').focus();
+});
 
 // --- pulse strip -------------------------------------------------------
 const canvas = $('pulse');
