@@ -126,7 +126,9 @@ match.
 
 - No backend, account, telemetry or extension-owned network requests.
 - No host, storage, download, `webRequest` or debugger permission.
-- Redaction runs before either export is created.
+- Redaction runs before any export is created.
+- A session or tracking plan you load is read in the panel, kept in memory until
+  you remove it or close DevTools, and not sent anywhere.
 - Detected emails, phone numbers and IP addresses are masked, along with
   structured fields for personal names, street addresses, postal codes,
   birth dates, hashed contact details, national IDs and user/device identifiers.
@@ -145,7 +147,8 @@ See the full [`privacy policy`](PRIVACY.md).
 
 [`skill/SKILL.md`](skill/SKILL.md) describes the companion analysis workflow. It
 turns a Pulsecheck dump into an audit report and, when a tracking plan is
-provided, compares observed events and parameters with the plan.
+provided, compares observed events and parameters with the plan. The panel's own
+plan check covers the same ground while you record.
 
 ## Where it fits
 
@@ -207,8 +210,9 @@ npm run validate:store
 ```
 
 The test suite covers parsers, sanitized live captures, the
-data-layer tap, redaction, consent replay, duplicate detection and both export
-formats.
+data-layer tap, redaction, consent replay, duplicate detection, session
+comparison, the plan check and the export formats. `node test/panel.mjs` runs the
+panel itself in headless Chrome.
 
 Further documentation:
 

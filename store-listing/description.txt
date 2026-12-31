@@ -8,19 +8,23 @@ Use it to:
 - identify likely duplicate events;
 - see the consent state that applied when a request was sent;
 - follow the session on a timeline strip with page loads and findings marked;
-- watch duplicate, consent and masked-field checks update while you record; and
+- watch duplicate, consent and masked-field checks update while you record;
+- compare the session with one saved earlier;
+- check the session against a tracking plan in JSON or CSV; and
 - export the evidence as Markdown or JSONL.
 
 Pulsecheck decodes requests from common web analytics, ad pixel and conversion tags. Event-shaped first-party collectors are retained through a generic fallback instead of being silently dropped.
 
 The Markdown export contains session context, vendor inventory, automatic checks and the complete numbered timeline. JSONL contains the same event list as schema v1 for scripts and comparison tools.
 
-What's new in 0.2.2:
+What's new in 0.3.0:
 
-- more personal data is masked in exports, including hashed contact fields, street addresses, postal codes, dates of birth and multipart form bodies;
-- the panel fits narrow DevTools docks;
-- an expanded event can switch between the captured payload and what the export will contain; and
-- consent is tracked per page load, and shown as unknown when the evidence is missing.
+- Compare loads a session saved as JSONL and lists missing, added and changed events and parameters while you record;
+- Check against a plan loads a tracking plan and flags unplanned names, missing properties, wrong types and disallowed values;
+- hits sent before a consent default that denies them are flagged;
+- Clear can be undone for 60 seconds;
+- filtering stays fast in long sessions; and
+- the panel follows the Material design of Chrome DevTools, in light and dark.
 
 Recorded requests can contain personal data the inspected site sends, such as emails, phone numbers, user ids and IP addresses. Pulsecheck also records the page URL and reads your browser's user-agent string.
 
@@ -29,6 +33,8 @@ Privacy:
 - no account, backend, telemetry or advertising;
 - no extension permissions;
 - sessions stay in memory and end when DevTools closes; a short buffer in the inspected page is cleared on pause or panel close, or by a 60-second fallback if the panel stops responding;
+- a cleared session can be restored for 60 seconds, then it is discarded;
+- a saved session or tracking plan you load is read in the panel and kept in memory until you remove it or close DevTools;
 - files are created only when you save or copy them;
 - detected personal identifiers are masked before export, while client ids, event ids and api_key are kept because the audit needs them; and
 - named credential and payment-secret fields are removed completely.

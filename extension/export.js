@@ -6,7 +6,7 @@
 import { redactEvent, redactUrl } from './redact.js';
 
 export const SCHEMA = 1;
-export const TOOL_VERSION = '0.2.2';
+export const TOOL_VERSION = '0.3.0';
 
 const CONSENT_KEY = { ga4: 'analytics_storage', gads: 'ad_storage', floodlight: 'ad_storage', meta: 'ad_storage', tiktok: 'ad_storage' };
 

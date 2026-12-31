@@ -18,8 +18,9 @@ Record a website's measurement activity in Chrome DevTools and export one
 tracking-audit session as Markdown or JSONL.
 
 Every feature supports that purpose: network and data-layer capture provide the
-evidence, consent replay and duplicate checks annotate it, filtering helps the
-user inspect it, and export creates the audit artifact.
+evidence, consent replay and duplicate checks annotate it, a saved session or a
+tracking plan the user picks is what the recording is checked against, filtering
+helps the user inspect it, and export creates the audit artifact.
 
 ## Permissions justification
 
@@ -55,7 +56,7 @@ Conservatively disclose these handled data types:
 
 For each type, state that processing is local, necessary for the single audit
 purpose, not transmitted to the developer and not retained outside the
-in-memory session, including a short-lived buffer in the inspected page, unless
+panel's memory, including a short-lived buffer in the inspected page, unless
 the user explicitly creates an export.
 
 Certify that data is not sold, used for unrelated purposes, used for

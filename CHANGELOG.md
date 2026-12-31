@@ -3,7 +3,7 @@
 Pulsecheck is now available on the
 [Chrome Web Store](https://chromewebstore.google.com/detail/pulsecheck-tracking-audit/fcdnmpffnfcbfhkokkfnilicjbpjdmnp).
 
-## Unreleased
+## 0.3.0 - Unreleased
 
 - Flag hits sent before the page set a consent default that denies the storage they answer to. The panel counts them in Consent issues with a link to the default; Markdown has its own check line and JSONL a `beforeConsentDefault` field. Sites that never set a default are not flagged.
 - Offer Undo for 60 seconds after Clear. Undo puts the cleared session back and keeps what was recorded since. A double-click on Clear counts once.

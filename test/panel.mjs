@@ -526,7 +526,75 @@ async function filtering() {
   check(!list.querySelector('.row, .page, .chunk') && list.querySelector('#empty'), 'Clear empties the list');
 }
 
+// Compare, the plan check, filters and Undo share the row map, the live checks
+// and the list, so this walks through them in one session.
+async function together() {
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const $ = id => document.getElementById(id);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 600));
+  const hit = (ts, en, extra = '') => fixture.finish({
+    startedDateTime: new Date(ts).toISOString(),
+    request: { method: 'GET', url: 'https://www.google-analytics.com/g/collect?v=2&tid=G-TEST&en=' + en + extra },
+  });
+  const load = async (input, name, text) => {
+    const files = new DataTransfer();
+    files.items.add(new File([text], name));
+    $(input).files = files.files;
+    $(input).dispatchEvent(new Event('change'));
+    await settle();
+  };
+  const type = value => { $('filter').value = value; $('filter').dispatchEvent(new Event('input')); };
+  const issues = document.querySelector('.check[data-check="plan"]');
+  const n = kind => document.querySelector('[data-diff="' + kind + '"] .num').textContent;
+  const shown = box => [...$(box).querySelectorAll('.row')].filter(r => r.checkVisibility()).map(r => r.querySelector('.e').textContent).join();
+
+  hit(12100, 'page_view');
+  hit(12200, 'add_to_cart', '&epn.value=5');
+  hit(12300, 'purchase', '&epn.value=9');
+  $('jsonl').click();
+  await load('baseline', 'before.jsonl', await fixture.blob.text());
+  await load('planFile', 'plan.json', JSON.stringify({ events: { add_to_cart: { properties: { value: { type: 'number' } } }, purchase: { properties: { value: { type: 'number' } } } } }));
+  check(n('same') === '3' && issues.querySelector('.num').textContent === '0' && $('planSeen').textContent.startsWith('2 of 2'), 'both files loaded');
+  check(!$('diffList').hidden, 'loading a plan leaves the comparison open');
+  $('viewEvents').click();
+  [...$('list').querySelectorAll('.row')].at(-1).click();
+  $('viewDiff').click();
+
+  fixture.now = 20000;
+  $('clear').click();
+  check(n('missing') === '3' && $('planSeen').textContent.startsWith('0 of 2'), 'Clear keeps the baseline and the plan');
+  hit(20100, 'purchase', '&ep.value=nine');
+  await settle();
+  check(n('missing') === '2' && n('changed') === '1' && issues.querySelector('.num').textContent === '1', 'both checks follow the new session');
+  type('purchase');
+  check(shown('diffList') === 'purchase', 'filter applies to the comparison: ' + shown('diffList'));
+  issues.click();
+  check($('diffList').hidden && shown('list') === 'purchase', 'a live check returns to the events: ' + shown('list'));
+  issues.click();
+  type('');
+
+  $('undo').click();
+  await settle();
+  check(shown('list') === 'page_view,add_to_cart,purchase,purchase', 'Undo order: ' + shown('list'));
+  check(document.querySelector('#list .row.open .e')?.textContent === 'purchase', 'Undo reopens the selected row');
+  check(n('missing') === '0' && n('added') === '1' && n('same') === '3', 'Undo refreshes the comparison');
+  check(issues.querySelector('.num').textContent === '1' && $('planSeen').textContent.startsWith('2 of 2'), 'Undo refreshes the plan check');
+
+  type('page_view');
+  $('viewDiff').click();
+  $('planToggle').click();
+  document.querySelector('#planList li[data-name="add_to_cart"] button').click();
+  check($('diffList').hidden && document.activeElement.querySelector('.e').textContent === 'add_to_cart' && !$('filter').value, 'Go to from the plan leaves the comparison and the filter');
+  check($('list').clientHeight >= 100, 'room for the list with every band open: ' + $('list').clientHeight);
+  check(document.body.scrollWidth <= innerWidth, 'no sideways scroll');
+  // In a narrow dock the bands alone can be taller than the panel; the page scrolls then.
+  if (innerWidth > 860) check(document.documentElement.scrollHeight <= innerHeight, 'the page does not scroll');
+}
+
+// `node test/panel.mjs plan` runs only the scenarios with that word in the name.
+const only = (process.argv[2] || '').toLowerCase();
 async function run(name, test, extra = [], hash = '') {
+  if (!name.toLowerCase().includes(only)) return;
   const dir = mkdtempSync(join(tmpdir(), 'pulsecheck-panel-'));
   const ext = join(dir, 'extension');
   // file: pages can lack Resource Timing entries. Serve only the test files.
@@ -617,3 +685,5 @@ await run('Narrow panel', layout, ['--window-size=411,700'], '#narrow');
 await run('Wide panel', layout, ['--window-size=1100,700']);
 await run('Session comparison', comparison);
 await run('Session comparison, narrow', comparison, ['--window-size=411,700'], '#narrow');
+await run('Compare, plan and Undo together', together, ['--window-size=1100,700']);
+await run('Compare, plan and Undo together, narrow', together, ['--window-size=411,700']);

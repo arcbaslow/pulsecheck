@@ -67,7 +67,9 @@ deliberate: this is a recorder you consciously run, not something always on.
 | Vendor chips | Click to show or hide a vendor. Each chip shows how many events that vendor sent. |
 | **Captured / As exported** | In an expanded row with masked values: switch the JSON between the captured payload and the redacted export. Lines that differ are tinted. |
 | **Save .md** | The audit artifact. |
-| **.jsonl** | The machine-readable version of the same session. |
+| **Save .jsonl** | The machine-readable version of the same session. |
+| **Compare** | Load a `.jsonl` saved earlier and list missing, added and changed events and parameters against this session. The baseline stays after Clear until **Remove**. |
+| **Check against a plan** | Load a tracking plan as JSON or CSV. Hits that break the plan are flagged, and the band shows how many planned events were seen. The plan stays after Clear until **Remove plan**. |
 
 Click any row to expand its full parameters.
 

@@ -1,6 +1,6 @@
 {
   "name": "pulsecheck",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Chrome DevTools recorder for tracking requests, dataLayer pushes and consent changes",

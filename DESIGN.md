@@ -302,7 +302,7 @@ Applied as `:root.dark` when `chrome.devtools.panels.themeName` is `dark`; the p
 
 ## Layout
 
-Full-height flex column inside the DevTools frame. Bands from top: toolbar (`#bar`, 6px 8px padding, wraps), the undo band for 60 seconds after Clear, overview (pulse strip plus a 280px checks column), vendor chips, capture error banner, table header, scrolling event list. Each band ends with a 1px `line` border.
+Full-height flex column inside the DevTools frame. Bands from top: toolbar (`#bar`, 6px 8px padding, wraps), the undo band for 60 seconds after Clear, overview (pulse strip plus a 280px checks column), vendor chips, tracking plan, capture error banner, comparison, table header, scrolling event list. The optional bands show only when used, and the list keeps at least 120px or 20% of the panel height. Each band ends with a 1px `line` border.
 
 - **Toolbar order:** record toggle, Clear, API context, scenario field (`flex: 1 1 120px`), filter field (`1 1 120px`, max 240px), then event count, export actions and Compare pushed right. Both fields shrink to 120px before anything wraps; at 1080px and below they shrink to 108px, ghost buttons take 8px side padding and the count drops its unit, so the toolbar is one row from 960px. Save .md is the only filled button.
 - **Pulse strip:** 108px tall, 14px side padding, canvas drawn at device pixel ratio. Page labels at 14px from top, bars grow upward from a baseline 26px above the bottom, tick labels below, finding marks (4px squares) just under the baseline.
@@ -356,7 +356,7 @@ Material buttons at DevTools density.
 
 ### Tracking plan
 - **Entry:** a ghost button under the live checks, not in the toolbar. Once a plan is loaded it becomes the fourth live check, **Plan issues**, in `warn`; the count stays neutral until a sender has sent a planned event.
-- **Band:** under the vendor chips. A disclosure button with the coverage (`4 of 8 planned events seen`), the file name in `text-2`, then ghost actions. Closed by default. Open, it lists planned events in 340px columns, unseen first, up to 220px or 30% of the panel height, then scrolls.
+- **Band:** under the vendor chips. A disclosure button with the coverage (`4 of 8 planned events seen`), the file name in `text-2`, then ghost actions. Closed by default. Open, it lists planned events in 340px columns, unseen first, up to 220px or 30% of the panel height, then scrolls. It gives up height, down to 56px, before the event list does.
 
 ### Event table
 - **Header:** `surface` band, table-head type, `text-2`.

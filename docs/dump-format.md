@@ -5,7 +5,7 @@ depend on it. Breaking changes bump `schema` and get a migration note here.
 
 ## Migrations
 
-**Unreleased, hits before the consent default.** Schema stays `1`. The
+**0.3.0, hits before the consent default.** Schema stays `1`. The
 optional `beforeConsentDefault` event field and `checks.early` are additive.
 
 **2026-10-29, capture metadata and checks.** Schema stays `1`. Optional
@@ -47,7 +47,7 @@ Page labels alone cannot reconstruct consent from an older dump.
 ## Session header (line 1)
 
 ```json
-{"type":"session","schema":1,"tool":"pulsecheck","version":"0.2.2",
+{"type":"session","schema":1,"tool":"pulsecheck","version":"0.3.0",
  "startedAt":1754812800000,"page":"https://example.kz/loan",
  "userAgent":"...","notes":"","capture":{"allRequests":false,"dropped":0,"truncated":0}}
 ```

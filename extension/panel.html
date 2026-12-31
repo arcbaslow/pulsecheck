@@ -210,13 +210,15 @@
   .check[data-state="bad"] .num { background: var(--bad-tint); color: var(--bad); }
   .check .lbl { flex: 1; text-align: left; }
   #planLoad { justify-content: flex-start; height: 26px; padding: 0 8px; }
-  #plan { flex: none; padding: 5px 8px; border-bottom: 1px solid var(--line); }
-  #planBar { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+  /* The bar and the list are bands of their own, so the list can give up height to the events. */
+  #plan { display: contents; }
+  #planBar { flex: none; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+  #planBar:has(+ #planList:not([hidden])) { border-bottom: 0; }
   #planBar button { height: 26px; padding: 0 8px; }
   #planToggle svg { width: 16px; height: 16px; flex: none; transition: transform .12s ease-out; }
   #planToggle[aria-expanded="true"] svg { transform: rotate(90deg); }
   #planName { flex: 1 1 160px; min-width: 0; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #planList { max-height: min(220px, 30vh); margin: 4px 0 2px; overflow: auto; }
+  #planList { flex: 0 1 auto; min-height: 56px; max-height: min(220px, 30vh); padding: 0 8px 6px; overflow: auto; border-bottom: 1px solid var(--line); }
   #planList p { margin: 0 8px 6px; max-width: 100ch; color: var(--text-2); }
   #planList ul { list-style: none; margin: 0; padding: 0; columns: 340px; column-gap: 24px; }
   #planList li { display: flex; gap: 10px; align-items: baseline; justify-content: space-between; min-height: 24px; padding: 2px 8px; break-inside: avoid; }
@@ -254,7 +256,7 @@
     color: var(--text-2);
   }
   #head span:first-child { text-align: right; }
-  #list, #diffList { flex: 1 1 auto; overflow: auto; padding-bottom: 24px; }
+  #list, #diffList { flex: 1 1 0; min-height: min(120px, 20vh); overflow: auto; padding-bottom: 24px; }
   .page {
     position: sticky; top: 0; z-index: 2; display: flex; gap: 10px; align-items: baseline;
     padding: 8px 14px 5px 102px; background: var(--bg); border-bottom: 1px solid var(--line-soft);
