@@ -317,7 +317,7 @@ const linkedin = {
 // --- microsoft ads (UET) -----------------------------------------------
 const msads = {
   id: 'msads',
-  match: (r) => /^bat\.bing\.(com|net)$/.test(r.host) && /^\/action\/\d+\/?$/.test(r.path),
+  match: (r) => /^bat\.bing\.(com|net)$/.test(r.host) && /^\/actionp?\/\d+\/?$/.test(r.path),
   extract(r) {
     const p = { ...r.q, ...(r.method === 'POST' ? form(r.body) : {}) };
     return [{ vendor: 'msads', event: (p.evt === 'custom' ? p.ea : p.evt) || (p.evt ? `(${p.evt})` : '(no event name)'), params: p }];
@@ -338,6 +338,7 @@ const topmailru = {
     for (const [k, v] of Object.entries(p)) {
       if (/^https?%3a/i.test(v)) try { p[k] = decodeURIComponent(v); } catch { /* keep as sent */ }
     }
+    if (p.params) p.params = json(p.params) ?? p.params; // reachGoal's own parameters
     if (r.path.startsWith('/counter')) return [{ vendor: 'topmailru', event: 'page_view', params: p }];
     // e=RG:<value>/<goal>. Any other code is shown as sent, not interpreted.
     const goal = /^RG:([^/]*)\/(.+)$/.exec(p.e || '');

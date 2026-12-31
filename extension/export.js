@@ -84,7 +84,7 @@ const streamId = (p) => (p && (p.project_token || p.project_id || p.tid || p.id 
 
 const VOLATILE = new Set(['sct', 'seg', 'ts', 'random', 'rqm', 'r', 'num', 'timestamp', 'time', 'event_time', 'eid', 'event_id', 'insert_id', 'message_id', '$insert_id', 'eventId']);
 // Cache busters whose names mean something else for other vendors.
-const VENDOR_VOLATILE = { msads: ['rn'], topmailru: ['rand', 'st'] };
+const VENDOR_VOLATILE = { msads: ['rn', 'bo'], topmailru: ['rand', 'st', 'et', 'ct', 'nt', 'ni', 'lvid'] };
 const salesTag = (e) => e.vendor === 'floodlight' && (e.params?.qty !== undefined || e.params?.cost !== undefined);
 const orderId = (e) => {
   const p = e.params || {};
@@ -92,7 +92,7 @@ const orderId = (e) => {
   if (['gads', 'linkedin'].includes(e.vendor)) return p.oid;
   if (salesTag(e)) return p.ord;
 };
-const dedupField = (e) => ({ meta: 'eid', amplitude: 'insert_id', tiktok: 'event_id', mixpanel: '$insert_id', linkedin: 'eventId' })[e.vendor];
+const dedupField = (e) => ({ meta: 'eid', amplitude: 'insert_id', tiktok: 'event_id', mixpanel: '$insert_id', linkedin: 'eventId', msads: 'event_id' })[e.vendor];
 
 function stable(value) {
   if (Array.isArray(value)) return value.map(stable);

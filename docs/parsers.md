@@ -119,14 +119,19 @@ is not a parser (emitted when extract throws, or a specific match decodes nothin
 - Source: [conversion tracking](https://learn.microsoft.com/en-us/linkedin/marketing/integrations/ads-reporting/conversion-tracking)
   and [deduplication](https://learn.microsoft.com/en-us/linkedin/marketing/conversions/deduplication)
   document the image pixel. The script's `v=2&fmt=js` request and the redirect
-  chain rest on [one published capture](https://jacobfilipp.com/solving-conversion-tracking-problems-on-linkedin-ads/).
+  chain match the live script (31 December 2026) and [a published capture](https://jacobfilipp.com/solving-conversion-tracking-problems-on-linkedin-ads/).
+
+- Not listed: the script also POSTs gzipped website signals to `/wa/` (page visits,
+  clicks and a hashed-email field, `hem`). The body cannot be read synchronously.
 
 ### msads
-- Match: `bat.bing.com` or `bat.bing.net`, path `/action/<n>`.
+- Match: `bat.bing.com` or `bat.bing.net`, path `/action/<n>`, or `/actionp/<n>` for consent
+  commands.
 - Extract: `pageLoad`, or the `ea` action of a `custom` event, `(custom)` without
   one. `ti` is the tag id; `gv`/`gc` revenue and currency.
 - Source: [UET parameters](https://learn.microsoft.com/en-us/advertising/msa-help/hlp_ba_conc_uet_parameters_table).
-  `bat.bing.net` is confirmed by Microsoft support, not by the reference page.
+  `bat.bing.net`, `/actionp/`, `event_id` and the hashed `pid` come from running the
+  live `bat.js` (31 December 2026). `asc` is the tag's own consent state.
 
 ### topmailru
 - Match: `top-fwz1.mail.ru`, path `/tracker` or `/counter`. One counter serves
@@ -136,8 +141,9 @@ is not a parser (emitted when extract throws, or a specific match decodes nothin
   the goal, with `value` when present; any other `e` is shown verbatim.
   Parameters are split on both `;` and `&`.
 - Source: the `RG` format is in the [VK Ads offline events help](https://ads.vk.ru/en/help/general/sites/offline_events).
-  The browser script's other params, `/counter` and `/counter2` rest on published
-  captures only.
+  `/counter`, `params`, `pid`, `userid` and the per-hit timing params come from
+  running the live `code.js` (31 December 2026). `/counter2` rests on published
+  captures only. `RT/load` is the script's page timing hit.
 
 ### clarity
 - Match: POST to `/collect` on a `clarity.ms` host.

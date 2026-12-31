@@ -331,7 +331,21 @@ t('clarity reads custom events and tags from a plain upload and hides the identi
   assert.equal(run('https://q.clarity.ms/collect', 'POST', '\u001f\u008b..')[0].params.decoded, false);
 });
 
+// Requests made by the live code.js, bat.js and insight.min.js on 2026-12-31, ids replaced.
+t('live vendor scripts: params, consent command, hashed user data and repeated hits', () => {
+  const mail = (n, st) => `https://top-fwz1.mail.ru/tracker?_=0.${n};id=3000000;u=https%3A%2F%2Fshop.example%2Fcart;pid=crm-778899;title=Cart;s=1280*720;sid=a7e9;ver=60.6.0;st=1798742007153;ct=39/51/51/${n}/32;ni=10//4g/0/0/;params=%7B%22product_id%22%3A%22p1%22%2C%22email%22%3A%22a.person%40example.kz%22%7D;lvid=1798742007181%3A${st}%3A${n}%3A4ec4;visible=true;js=13;e=RG%3A150%2Fpurchase`;
+  const uet = (n) => `https://bat.bing.net/action/0?ti=4001000&Ver=2&mid=e6f9&bo=${n}&gv=100&gc=KZT&ea=purchase&pid=em%3D${'2f9a'.repeat(16)}%26ph%3D${'c87e'.repeat(16)}&evt=custom&asc=D&cdb=AQAA&rn=42388${n}`;
+  const events = [mail(3, 1798742008715), mail(4, 1798742008716), uet(4), uet(5)].flatMap((u) => run(u));
+  assert.deepEqual(events[0].params.params, { product_id: 'p1', email: 'a.person@example.kz' });
+  const { text, checks } = exported(events);
+  for (const leak of ['a.person@', 'crm-778899', '2f9a2f9a', 'c87ec87e']) assert.ok(!text.includes(leak), leak);
+  assert.deepEqual(checks.dupes.map((d) => [d.kind, d.a, d.b]), [['payload', 1, 2], ['payload', 3, 4]]);
+  const [consent] = run('https://bat.bing.net/actionp/0?ti=4001000&Ver=2&mid=e6f9&bo=1&evt=consent&src=update&cdb=AQAA&asc=D', 'POST');
+  assert.deepEqual([consent.vendor, consent.event, consent.params.asc], ['msads', 'consent', 'D']);
+});
+
 for (const [name, a, b, kind] of [
+  ['microsoft ads event_id', { vendor: 'msads', params: { ti: '1', event_id: 'E', gv: '1' } }, { params: { ti: '1', event_id: 'E', gv: '2' } }, 'dedup_key'],
   ['mixpanel $insert_id', { vendor: 'mixpanel', params: { project_token: 'p', $insert_id: '1', x: 1 } }, { params: { project_token: 'p', $insert_id: '1', x: 2 } }, 'dedup_key'],
   ['mixpanel same payload, new $insert_id', { vendor: 'mixpanel', params: { project_token: 'p', $insert_id: '1' } }, { params: { project_token: 'p', $insert_id: '2' } }, 'payload'],
   ['mixpanel other project', { vendor: 'mixpanel', params: { project_token: 'p', $insert_id: '1' } }, { params: { project_token: 'q', $insert_id: '1' } }, undefined],

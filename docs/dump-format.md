@@ -181,10 +181,10 @@ information, then the full timeline with every parameter, split by page.
 (same vendor, stream, event and stable payload within 2s).
 Order ids are GA4/dataLayer `transaction_id`, Ads `oid` within one conversion `label`, LinkedIn `oid` within one `conversionId`, Microsoft Ads `transaction_id` and Floodlight `ord`
 only with `qty` or `cost`. Browser dedup keys are Meta `eid`, Amplitude
-`insert_id`, TikTok `event_id`, Mixpanel `$insert_id` and LinkedIn `eventId`. Payload comparison sorts object keys and
+`insert_id`, TikTok `event_id`, Mixpanel `$insert_id`, LinkedIn `eventId` and Microsoft Ads `event_id`. Payload comparison sorts object keys and
 omits top-level keys starting with `_`, plus `sct`, `seg`, `ts`, `random`,
 `rqm`, `r`, `num`, `timestamp`, `time`, `event_time`, dedup keys, `message_id`
-non-sales Floodlight `ord`, Microsoft Ads `rn` and Top.Mail.Ru `rand` and `st`. `(session_recording)` rows are excluded. Checks compare events before redaction;
+non-sales Floodlight `ord`, Microsoft Ads `rn` and `bo`, and Top.Mail.Ru `rand`, `st`, `et`, `ct`, `nt`, `ni` and `lvid`. `(session_recording)` rows are excluded. Checks compare events before redaction;
 displayed keys are redacted. One suspect per repeated event, with order id
 taking priority over dedup key, then payload. Context rows and `unparsed` records are excluded.
 

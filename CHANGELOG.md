@@ -6,7 +6,7 @@ Pulsecheck is now available on the
 ## Unreleased
 
 - Decode Mixpanel (including first-party proxies and base64 payloads), LinkedIn Insight Tag, Microsoft Ads UET, the Top.Mail.Ru counter used by the VK Ads pixel, and Microsoft Clarity. Clarity uploads that arrive compressed are listed as recordings, without their custom events.
-- Check the new vendors for duplicates by Mixpanel `$insert_id`, LinkedIn `eventId` and `oid`, Microsoft Ads `transaction_id`, and stable payloads.
+- Check the new vendors for duplicates by Mixpanel `$insert_id`, LinkedIn `eventId` and `oid`, Microsoft Ads `event_id` and `transaction_id`, and stable payloads.
 - Mask `$`-prefixed Mixpanel profile fields, distinct ids and aliases, the VK Ads `pid` and Clarity's `userHint`. Mask inside base64 JSON and inside the `;`-separated Top.Mail.Ru query string.
 
 ## 0.2.2 - 2026-12-29
