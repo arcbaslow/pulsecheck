@@ -269,6 +269,7 @@
   .chunk[hidden] { display: none; }
   .chunk:has(> .row.open) { content-visibility: visible; }
   .row { min-height: 24px; padding-top: 4px; padding-bottom: 3px; border-bottom: 1px solid var(--line-soft); cursor: pointer; }
+  .row { scroll-margin-top: 30px; } /* clears the sticky page header */
   .row:not(.open):hover { background-image: linear-gradient(var(--hover) 0 0); }
   .row.open { background: var(--select); }
   .row.hit:not(.open) { background: color-mix(in srgb, var(--flag-tint) 55%, var(--bg)); }

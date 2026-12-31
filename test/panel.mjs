@@ -585,6 +585,10 @@ async function together() {
   $('planToggle').click();
   document.querySelector('#planList li[data-name="add_to_cart"] button').click();
   check($('diffList').hidden && document.activeElement.querySelector('.e').textContent === 'add_to_cart' && !$('filter').value, 'Go to from the plan leaves the comparison and the filter');
+  await settle();
+  const line = document.activeElement.querySelector('.e').getBoundingClientRect();
+  const box = $('list').getBoundingClientRect();
+  check(line.top >= box.top && line.bottom <= box.bottom, 'the event name is in view');
   check($('list').clientHeight >= 100, 'room for the list with every band open: ' + $('list').clientHeight);
   check(document.body.scrollWidth <= innerWidth, 'no sideways scroll');
   // In a narrow dock the bands alone can be taller than the panel; the page scrolls then.

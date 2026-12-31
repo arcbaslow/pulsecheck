@@ -41,7 +41,7 @@
   const notes = 'checkout with a promo code';
   const FRAMES = {
     1: ['Record one scenario', 'Walk through the flow; every hit lands on the strip and the live checks update as you go.', `step=600&notes=${encodeURIComponent(notes)}`],
-    2: ['See what is wrong, and why', 'Click a check to see the hits behind it; each finding says what happened in plain words.', `step=600&notes=${encodeURIComponent(notes)}&click=${encodeURIComponent('.check[data-check="dupe"]|.row')}`],
+    2: ['See what is wrong, and why', 'Click a check to see the hits behind it; each finding says what happened in plain words.', `step=600&notes=${encodeURIComponent(notes)}&click=${encodeURIComponent('.check[data-check="dupe"]|#list .row:not([hidden])')}`],
     3: ['Save the evidence', 'The Markdown export carries the checks, inventory and full timeline, redacted before it is written.'],
   };
   const [title, sub, query] = FRAMES[shot];

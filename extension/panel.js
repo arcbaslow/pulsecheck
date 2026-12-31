@@ -1050,7 +1050,8 @@ function reveal(e) {
     paintDiff();
   }
   toggle(e, el, true);
-  el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  // Centring a row taller than the list would hide its first line.
+  el.scrollIntoView({ block: el.offsetHeight > list.clientHeight - 60 ? 'start' : 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   el.focus({ preventScroll: true });
 }
 

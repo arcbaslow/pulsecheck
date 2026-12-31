@@ -13,6 +13,7 @@ Pulsecheck is now available on the
 - Restyle the panel and the popup with the Material 3 colours, shapes and type scale that Chrome DevTools uses, in light and dark: pill buttons, filter chips, a segmented payload switch, sentence-case column headers and 12px text. Rows are 24px instead of 26px.
 - Lighten the consent, Meta and Amplitude colours in the dark theme, raise the contrast of secondary text and show pressed buttons in forced-colours mode.
 - Stop the vendor chips from being cut off below 860px when the event list is long.
+- Keep the event name in view when a Go to link opens a row taller than the list.
 
 ## 0.2.2 - 2026-12-29
 
