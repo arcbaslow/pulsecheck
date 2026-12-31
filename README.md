@@ -48,6 +48,7 @@ The manifest requests no extension permissions.
 3. Walk through the flow.
 4. Watch the pulse strip and live checks, then inspect or filter the recorded events.
 5. Save the Markdown file, copy it, or export JSONL.
+6. To check a release, select **Compare** and load a `.jsonl` saved earlier. The panel lists missing, added and changed events and parameters.
 
 The pulse strip draws every event on one time axis, with page loads and
 findings marked; hover a bar for details or click it to open the row. Live
@@ -172,7 +173,8 @@ extension/
 ├── parsers.js
 ├── tap.js
 ├── redact.js
-└── export.js
+├── export.js
+└── compare.js
 test/run.mjs
 skill/SKILL.md
 tools/demo/         # synthetic session for UI checks and store screenshots
@@ -208,6 +210,7 @@ Further documentation:
 
 - [`docs/architecture.md`](docs/architecture.md)
 - [`docs/dump-format.md`](docs/dump-format.md)
+- [`docs/compare.md`](docs/compare.md)
 - [`docs/parsers.md`](docs/parsers.md)
 - [`docs/codebase-analysis.md`](docs/codebase-analysis.md)
 - [`docs/competitive-analysis.md`](docs/competitive-analysis.md)

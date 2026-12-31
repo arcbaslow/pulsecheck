@@ -7,6 +7,8 @@ Pulsecheck is now available on the
 
 - Flag hits sent before the page set a consent default that denies the storage they answer to. The panel counts them in Consent issues with a link to the default; Markdown has its own check line and JSONL a `beforeConsentDefault` field. Sites that never set a default are not flagged.
 - Offer Undo for 60 seconds after Clear. Undo puts the cleared session back and keeps what was recorded since. A double-click on Clear counts once.
+- Compare the current session with a saved .jsonl: missing, added and changed events and parameters, updated while recording, with a redacted Markdown export. Unsupported schema versions and damaged files are rejected with the reason. See `docs/compare.md`.
+- Keep the shape of email and phone masks when an already exported value is redacted again.
 
 ## 0.2.2 - 2026-12-29
 

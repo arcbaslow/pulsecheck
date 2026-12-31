@@ -329,6 +329,67 @@ async function layout() {
   fits('long path open');
 }
 
+async function comparison() {
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const $ = id => document.getElementById(id);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 600));
+  const hit = (ts, en, extra = '') => fixture.finish({
+    startedDateTime: new Date(ts).toISOString(),
+    request: { method: 'GET', url: 'https://www.google-analytics.com/g/collect?v=2&tid=G-TEST&en=' + en + extra },
+  });
+  const load = async (text, name) => {
+    const files = new DataTransfer();
+    files.items.add(new File([text], name));
+    $('baseline').files = files.files;
+    $('baseline').dispatchEvent(new Event('change'));
+    await settle();
+  };
+  const rows = () => [...document.querySelectorAll('#diffList .row')].map(r => r.querySelector('.e').textContent + ': ' + r.querySelector('.c').textContent).join('; ');
+  const n = kind => document.querySelector('[data-diff="' + kind + '"] .num').textContent;
+
+  hit(12100, 'page_view');
+  hit(12200, 'add_to_cart');
+  hit(12300, 'purchase', '&epn.value=129&ep.email=jane%40example.com');
+  $('jsonl').click();
+  const saved = await fixture.blob.text();
+  fixture.now = 20000;
+  $('clear').click();
+
+  await load(saved.replace('"schema":1', '"schema":9'), 'future.jsonl');
+  check($('err').textContent.includes('Schema version 9 is not supported') && $('diff').hidden, 'unsupported schema: ' + $('err').textContent);
+  await load(saved, 'before.jsonl');
+  check(!$('err').textContent && !$('diff').hidden && $('list').hidden, 'baseline loads and clears the error');
+  check($('diffList').textContent.includes('Repeat the flow'), 'empty session hint');
+
+  hit(20100, 'page_view');
+  hit(20200, 'purchase', '&epn.value=99&ep.email=jane%40example.com');
+  hit(20300, 'refund');
+  await settle();
+  check(rows() === 'add_to_cart: Missing; purchase: value changed; refund: Added', 'live rows: ' + rows());
+  check(['missing', 'added', 'changed', 'same'].map(n).join() === '1,1,1,1', 'counts');
+  await load('{"type":"session"', 'broken.jsonl');
+  check($('err').textContent.includes('Line 1 is not valid JSON') && rows().startsWith('add_to_cart'), 'a bad file keeps the previous baseline');
+
+  const changed = [...document.querySelectorAll('#diffList .row')][1];
+  changed.click();
+  check(changed.querySelector('td:nth-child(2)').textContent === '129' && changed.querySelector('td:nth-child(3)').textContent === '99', 'parameter table');
+  hit(20400, 'refund');
+  await settle();
+  check(document.querySelectorAll('#diffList .row.open').length === 1, 'an open row survives a live update');
+  check($('diffList').scrollWidth <= $('diffList').clientWidth, 'no sideways scroll');
+  document.querySelector('[data-diff="same"]').click();
+  check(rows() === 'page_view: Unchanged', 'unchanged filter');
+  document.querySelector('[data-diff="same"]').click();
+
+  $('diffSave').click();
+  const md = await fixture.blob.text();
+  check(md.includes('changed `value`: `129` to `99`') && md.includes('before.jsonl') && !md.includes('jane'), 'comparison export');
+  [...document.querySelectorAll('#diffList .ghost')].find(b => b.textContent === 'Show in Events').click();
+  check($('diffList').hidden && document.querySelector('#list .row.open .e').textContent === 'purchase', 'link to the captured event');
+  $('diffClose').click();
+  check($('diff').hidden && document.querySelectorAll('#list .row').length === 4, 'removing the baseline keeps the recording');
+}
+
 async function run(name, test, extra = [], hash = '') {
   const dir = mkdtempSync(join(tmpdir(), 'pulsecheck-panel-'));
   const ext = join(dir, 'extension');
@@ -415,3 +476,5 @@ await run('Clear panel regression', scenario);
 await run('Undo Clear and early hits', undoClear);
 await run('Narrow panel', layout, ['--window-size=411,700'], '#narrow');
 await run('Wide panel', layout, ['--window-size=1100,700']);
+await run('Session comparison', comparison);
+await run('Session comparison, narrow', comparison, ['--window-size=411,700'], '#narrow');

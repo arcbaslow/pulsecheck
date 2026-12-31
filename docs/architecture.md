@@ -13,6 +13,7 @@ extension/                             # loads unpacked as-is, no build step
 ├── parsers.js                         # vendor table + dataLayer message parser
 ├── redact.js                          # PII masking, runs before export
 ├── export.js                          # session.md + session.jsonl
+├── compare.js                         # baseline .jsonl vs current session (docs/compare.md)
 └── tap.js                             # MAIN world: wraps dataLayer.push
 test/run.mjs                           # node test/run.mjs - no deps, no framework
 skill/SKILL.md                         # Claude Code analysis skill
