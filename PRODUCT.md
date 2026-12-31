@@ -28,7 +28,7 @@ One recorded scenario, ordered by send time, with consent replayed over it and r
 
 ## Capabilities and Constraints
 
-- Vendors: GA4 (including batched hits, regional endpoints and custom-domain sGTM), Meta Pixel, Yandex Metrica, Amplitude, TikTok, Google Ads conversion, Floodlight, generic fallback, `unparsed` kept rather than dropped.
+- Vendors: GA4 (including batched hits, regional endpoints and custom-domain sGTM), Meta Pixel, Yandex Metrica, Amplitude, TikTok, Google Ads conversion, Floodlight, Mixpanel, LinkedIn, Microsoft Ads, Top.Mail.Ru / VK Ads, Clarity, generic fallback, `unparsed` kept rather than dropped.
 - Optional API context records method, host, path, status and MIME type for non-static site requests; bodies and query strings excluded; enabled per session after a confirm.
 - Export checks: duplicate suspects, consent observations (sent while the storage they answer to was denied), masked sensitive fields, unparsed and generic counts.
 - Constraints: MV3, plain ES modules, no build step, no framework or bundler, the manifest has no `permissions` array and keeps none, no network calls from the extension, no `chrome.debugger`, no persistent session state. Tests are `node test/run.mjs`.

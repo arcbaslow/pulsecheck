@@ -80,17 +80,19 @@ function replayConsent(events) {
 }
 
 // Identical payloads sent to different streams are separate measurements.
-const streamId = (p) => (p && (p.tid || p.id || p.src || p.counter || p.pixel_code || p.api_key)) || '';
+const streamId = (p) => (p && (p.project_token || p.project_id || p.tid || p.id || p.src || p.counter || p.pixel_code || p.api_key || p.pid || p.ti)) || '';
 
-const VOLATILE = new Set(['sct', 'seg', 'ts', 'random', 'rqm', 'r', 'num', 'timestamp', 'time', 'event_time', 'eid', 'event_id', 'insert_id', 'message_id']);
+const VOLATILE = new Set(['sct', 'seg', 'ts', 'random', 'rqm', 'r', 'num', 'timestamp', 'time', 'event_time', 'eid', 'event_id', 'insert_id', 'message_id', '$insert_id', 'eventId']);
+// Cache busters whose names mean something else for other vendors.
+const VENDOR_VOLATILE = { msads: ['rn'], topmailru: ['rand', 'st'] };
 const salesTag = (e) => e.vendor === 'floodlight' && (e.params?.qty !== undefined || e.params?.cost !== undefined);
 const orderId = (e) => {
   const p = e.params || {};
-  if (['ga4', 'datalayer'].includes(e.vendor)) return p.transaction_id;
-  if (e.vendor === 'gads') return p.oid;
+  if (['ga4', 'datalayer', 'msads'].includes(e.vendor)) return p.transaction_id;
+  if (['gads', 'linkedin'].includes(e.vendor)) return p.oid;
   if (salesTag(e)) return p.ord;
 };
-const dedupField = (e) => ({ meta: 'eid', amplitude: 'insert_id', tiktok: 'event_id' })[e.vendor];
+const dedupField = (e) => ({ meta: 'eid', amplitude: 'insert_id', tiktok: 'event_id', mixpanel: '$insert_id', linkedin: 'eventId' })[e.vendor];
 
 function stable(value) {
   if (Array.isArray(value)) return value.map(stable);
@@ -99,14 +101,14 @@ function stable(value) {
 }
 
 function dupeKey(e, kind) {
-  // Google Ads conversion actions share one account id and differ by label;
+  // Google Ads and LinkedIn conversion actions share one account id and differ by label or conversion id;
   // Ads deduplicates transaction ids per action, so the label is part of the stream.
-  const prefix = [e.vendor, streamId(e.params), ...(e.vendor === 'gads' ? [e.params?.label ?? ''] : [])];
+  const prefix = [e.vendor, streamId(e.params), ...(e.vendor === 'gads' ? [e.params?.label ?? ''] : e.vendor === 'linkedin' ? [e.params?.conversionId ?? ''] : [])];
   if (kind === 'order_id') return [...prefix, e.event, orderId(e)];
   // Meta and TikTok deduplicate on event name plus id; Amplitude on insert_id alone.
   if (kind === 'dedup_key') return [...prefix, ...(e.vendor === 'amplitude' ? [] : [e.event]), dedupField(e), e.params?.[dedupField(e)]];
   const payload = Object.fromEntries(Object.entries(e.params || {}).filter(([k]) =>
-    !k.startsWith('_') && !VOLATILE.has(k) && !(e.vendor === 'floodlight' && k === 'ord' && !salesTag(e))));
+    !k.startsWith('_') && !VOLATILE.has(k) && !VENDOR_VOLATILE[e.vendor]?.includes(k) && !(e.vendor === 'floodlight' && k === 'ord' && !salesTag(e))));
   return [...prefix, e.event, stable(payload)];
 }
 
@@ -117,6 +119,7 @@ function duplicateSuspects(events) {
     if (e.vendor === 'request' || e.vendor === 'unparsed') continue;
     // Recording chunks carry only the counter id, so every pair would collide.
     if (e.vendor === 'metrica' && (e.event === 'webvisor' || e.event === 'clickmap')) continue;
+    if (e.event === '(session_recording)') continue;
     const keys = [
       ['order_id', orderId(e)],
       ['dedup_key', e.params?.[dedupField(e)]],
@@ -186,6 +189,9 @@ export function toJsonl(session) {
   return [session.header, ...session.events].map((o) => JSON.stringify(o)).join('\n') + '\n';
 }
 
+// `pid` and `ti` identify a stream only for these vendors.
+const STREAM_KEY = { mixpanel: 'project_token', linkedin: 'pid', msads: 'ti', clarity: 'project_id' };
+
 // --- checks ------------------------------------------------------------
 // Cheap, mechanical, and every number derivable from the dump. The skill
 // does the real analysis; this exists so a dump is legible without tooling.
@@ -199,6 +205,7 @@ function checks(events, hits, dupes) {
     for (const k of ['tid', 'id', 'src', 'counter', 'pixel_code', 'api_key']) {
       if (e.params && e.params[k]) v.ids.add(String(e.params[k]));
     }
+    if (e.params?.[STREAM_KEY[e.vendor]]) v.ids.add(String(e.params[STREAM_KEY[e.vendor]]));
     byVendor.set(e.vendor, v);
     // Top events ranks what the page measures. One embedded YouTube player
     // emits dozens of telemetry beats and would otherwise own the table -

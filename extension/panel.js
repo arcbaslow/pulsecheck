@@ -221,6 +221,9 @@ const offset = (e) => (e.historical ? 'before' : '+' + (Math.max(0, e.ts - state
 const TRANSPORT_KEYS = {
   ga4: ['v', 'gtm', 'cid', 'en', 'dl', 'dr', 'dt', 'gcs', 'gcd', 'sid', 'sct', 'seg', '_p', '_s', '_et', '_eu', 'tfd', 'npa', 'dma', 'are', 'frm', 'pscdl', 'ul', 'sr', 'uaa', 'uab', 'uafvl', 'uamb', 'uam', 'uap', 'uapv', 'uaw'],
   meta: ['ev', 'dl', 'rl', 'if', 'ts', 'sw', 'sh', 'v', 'r', 'ec', 'o', 'fbp', 'cdl', 'it', 'coo', 'rqm'],
+  msads: ['ver', 'mid', 'rn', 'evt'],
+  linkedin: ['v', 'fmt', 'time'],
+  topmailru: ['js', 'ver', 'rand', '_', 'e', 'fixver'],
 };
 const LEAD_KEYS = ['transaction_id', 'value', 'currency', 'cu', 'items', 'promotion_id', 'label', 'oid'];
 const TAIL_KEYS = ['tid', 'id'];

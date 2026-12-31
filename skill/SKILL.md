@@ -36,7 +36,7 @@ or a markdown plan).
 3. **Checks** (each produces findings with severity high/medium/low):
    - **Duplicates**: same vendor + stream + event + order id anywhere in the
      session, or same vendor + stream + browser dedup key (`eid` for Meta, event name included for Meta and TikTok,
-     `insert_id` for Amplitude, `event_id` for TikTok), or identical stable
+     `insert_id` for Amplitude, `event_id` for TikTok, `$insert_id` for Mixpanel, `eventId` for LinkedIn), or identical stable
      payloads within 2s, excluding volatile fields. Floodlight `ord` is an
      order id only on sales tags (`qty` or `cost` present). Checks compare
      original payloads before redaction; displayed keys are redacted.
@@ -48,7 +48,7 @@ or a markdown plan).
      `mismatch` means it claims granted, `unsigned` means no decodable `gcs`,
      and `ungated` means Meta/TikTok fired despite denied ad storage.
      The legal reading is the skill's job, not a verdict in the file.
-     Judge vendors outside Consent Mode (Metrica, Amplitude) from the timeline;
+     Judge the other vendors (Metrica, Amplitude, Mixpanel, LinkedIn, Microsoft Ads, Top.Mail.Ru / VK Ads, Clarity) from the timeline;
      the file does not classify them. Also review hits before any default.
    - **PII**: `redacted:true` lines - report field and location (already
      masked); PII in a URL = high severity always.

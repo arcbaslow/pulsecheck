@@ -33,6 +33,11 @@ colors:
   v-metrica: "#e8710a"
   v-amplitude: "#00897b"
   v-tiktok: "#3c4043"
+  v-mixpanel: "#d0407a"
+  v-linkedin: "#5c6bc0"
+  v-msads: "#8d7b1f"
+  v-topmailru: "#43934a"
+  v-clarity: "#a1705c"
   v-generic: "#9aa0a6"
   v-unparsed: "#d93025"
   v-request: "#c4c7c5"
@@ -241,7 +246,7 @@ A neutral Google-grey system with one blue voice, three semantic hues for findin
 Finding rows are tinted with `color-mix(in srgb, <tint> 55%, bg)` so a hit row reads lighter than the check count badge.
 
 ### Vendor (categorical)
-- **Consent Violet** (`v-consent`), **dataLayer Grey** (`v-datalayer`), **GA4 Blue** (`v-ga4`), **Google Ads Cyan** (`v-gads`), **Floodlight Sky** (`v-floodlight`), **Meta Magenta** (`v-meta`), **Metrica Orange** (`v-metrica`), **Amplitude Teal** (`v-amplitude`), **TikTok Graphite** (`v-tiktok`), **Generic Grey** (`v-generic`), **Unparsed Red** (`v-unparsed`), **Request Grey** (`v-request`, API context bars).
+- **Consent Violet** (`v-consent`), **dataLayer Grey** (`v-datalayer`), **GA4 Blue** (`v-ga4`), **Google Ads Cyan** (`v-gads`), **Floodlight Sky** (`v-floodlight`), **Meta Magenta** (`v-meta`), **Metrica Orange** (`v-metrica`), **Amplitude Teal** (`v-amplitude`), **TikTok Graphite** (`v-tiktok`), **Mixpanel Rose** (`v-mixpanel`), **LinkedIn Indigo** (`v-linkedin`), **Microsoft Ads Olive** (`v-msads`), **Top.Mail.Ru Green** (`v-topmailru`), **Clarity Brown** (`v-clarity`), **Generic Grey** (`v-generic`), **Unparsed Red** (`v-unparsed`), **Request Grey** (`v-request`, API context bars).
 
 Vendor colours appear only as the 3px strip bars and the 8px square swatch (2px corners) in chips and rows. A vendor without a token falls back to `v-generic`.
 

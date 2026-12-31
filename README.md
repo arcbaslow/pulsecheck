@@ -85,6 +85,9 @@ Both exports are built from the same redacted event list, so they hold the same 
 - Network requests sent with fetch, XHR, `sendBeacon` or pixels.
 - GA4, including batched hits, regional endpoints and custom-domain sGTM.
 - Meta Pixel, Yandex Metrica, Amplitude, TikTok, Google Ads conversion and Floodlight.
+- Mixpanel (also behind a first-party proxy), LinkedIn Insight Tag, Microsoft Ads UET,
+  Top.Mail.Ru / VK Ads pixel, and Microsoft Clarity. Clarity compresses most uploads;
+  those are listed as recordings without their custom events.
 - Event-shaped first-party collectors through a generic fallback.
 - Existing and new `dataLayer` pushes, including custom names containing
   `dataLayer`, plus `digitalData`.

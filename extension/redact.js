@@ -2,24 +2,31 @@
 // live panel view (the auditor sees their own session; the file does not).
 // The mask preserves enough shape to prove the leak without carrying it.
 
+import { decodeBase64Json, encodeBase64Json, looksLikeBase64Json } from './payload.js';
+
 const EMAIL = /(?<![\w.!#$%&'*+/=?^`{|}~-])[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+/g;
 const HAS_EMAIL = new RegExp(EMAIL.source); // /g regexes are stateful in .test()
 
 // Keys whose value is PII regardless of shape.
-const PII_KEY = /^(user[._]?id|uid|device[._]?id|em|ph|fn|ln|e[-_]?mail|email|e[-_]?mail[._]?address|phone|phone[._]?number|tel|telephone|msisdn|customer[._]?id|external[._]?id)$/i;
+const PII_KEY = /^(user[._]?id|uid|device[._]?id|em|ph|fn|ln|e[-_]?mail|email|e[-_]?mail[._]?address|phone|phone[._]?number|tel|telephone|msisdn|customer[._]?id|external[._]?id|(anon[._]?)?distinct[._]?ids?|identified[._]?id)$/i;
 const HASH_KEY = /^(sha256[._-]?(email[._-]?address|phone[._-]?number|first[._-]?name|last[._-]?name|street)|hashed[._-]?(email|phone([._-]?number)?)|(email|phone)[._-]?(hash|sha256))$/i;
 const PERSONAL_KEY = /^(street([._-]?address)?|address[._-]?(line[._-]?)?[12]|postal[._-]?code|post[._-]?code|zip([._-]?code)?|dob|date[._-]?of[._-]?birth|birth[._-]?(day|date))$/i;
 const PRODUCT_NAME_PATH = /(?:^|[.[])(?:products|items|impressions|promotions|contents|line_items)\]?\[\d+\]\.name$/i;
 
 function bareKey(key, vendor) {
+  if (VENDOR_KEY[vendor]?.test(key)) return 'user_id';
   if (vendor === 'ga4' && /^user\./i.test(key)) return key.slice(5);
-  return /^cd\[(.+)\]$/i.exec(key)?.[1] ?? key.replace(/^(?:epn?|upn?)\./i, '');
+  return /^cd\[(.+)\]$/i.exec(key)?.[1] ?? key.replace(/^(?:epn?|upn?)\./i, '').replace(/^\$/, ''); // Mixpanel reserves `$email`, `$phone`, ...
 }
 
 // Meta advanced matching values are hashes, so only the key gives them away. GA4 `up.*` also parses to `user.*`, hence the vendor gate.
 const META_FIELDS = 'em|ph|fn|ln|db|ge|ct|st|zp|country|external_id';
 const META_WIRE_KEY = new RegExp(`^(?:ud|udff)\\[(?:${META_FIELDS})\\]$`, 'i');
 const META_PARSED_KEY = new RegExp(`^user\\.(?:${META_FIELDS})$`, 'i');
+
+// Fields that are personal only under one vendor's meaning of the key: `pid` is
+// the site's own user id for the VK Ads pixel, but a partner id for LinkedIn.
+const VENDOR_KEY = { topmailru: /^pid$/i, mixpanel: /^(alias|mp_name_tag)$/i, clarity: /^userHint$/i };
 
 // Credentials and payment secrets must never survive an export. Unlike PII,
 // preserving their shape has no audit value, so replace the entire value.
@@ -38,7 +45,7 @@ const NAME_KEY = /^(first[._]?name|last[._]?name|full[._]?name|user[._]?name|dis
 
 // Identifiers the audit needs intact: stream/dedup checks are built on them
 // and masking them would break the analysis without protecting anyone.
-const KEEP = /^(cid|sid|tid|_p|_s|seq|ts|gcs|gtm|insert_id|event_id|eid|message_id|pixel_code|api_key|en|ev|value|price|counter|_host|_path)$/i;
+const KEEP = /^(cid|sid|tid|_p|_s|seq|ts|gcs|gtm|insert_id|event_?id|eid|message_id|pixel_code|api_key|en|ev|value|price|counter|_host|_path)$/i;
 
 const maskEmail = (s) => s.replace(EMAIL, (m) => `${m[0]}***@***.${m.split('.').pop()}`);
 
@@ -150,6 +157,20 @@ function redactEmbedded(s, path, hits, key = '', urlDepth = 0, context = {}) {
         hits.push({ path, kind: 'unparsed' });
         return '[redacted]';
       }
+    }
+  }
+
+  if (looksLikeBase64Json(s)) {
+    const decoded = decodeBase64Json(s);
+    if (decoded !== undefined) {
+      const before = hits.length;
+      const value = walk(decoded, path, hits, urlDepth, context, key);
+      return hits.length > before ? encodeBase64Json(value) : s;
+    }
+    // Clipped or damaged base64 in an unparsed body cannot be checked.
+    if (path.startsWith('raw') && s.length > 40) {
+      hits.push({ path, kind: 'unparsed' });
+      return '[redacted]';
     }
   }
 
@@ -285,6 +306,26 @@ function redactPairs(encodedSeg, field, hits, urlDepth) {
   }).join(';');
 }
 
+// Top.Mail.Ru separates query parameters with `;`, which URLSearchParams reads
+// as one long value of the first key.
+const TOPMAILRU_HOST = 'top-fwz1.mail.ru';
+function redactMixedQuery(search, field, hits, urlDepth) {
+  const keys = new Map();
+  return search.split(/([;&])/).map((pair) => {
+    const eq = pair.indexOf('=');
+    if (eq < 0) return pair;
+    const k = decodePart(pair.slice(0, eq));
+    const once = decodePart(pair.slice(eq + 1));
+    const twice = /^https?%3a/i.test(once);
+    const v = twice ? decodePart(once) : once;
+    const key = redactKey(k, field, hits, keys);
+    const masked = redactValue(k, v, `${field}.${key}`, hits, urlDepth, { vendor: 'topmailru' });
+    if (key === k && masked === v) return pair;
+    const encoded = encodeURIComponent(masked);
+    return encodeURIComponent(key) + '=' + (twice ? encodeURIComponent(encoded) : encoded);
+  }).join('');
+}
+
 const keyedSegment = (key) => SENSITIVE_KEY.test(key) || PII_KEY.test(key) || HASH_KEY.test(key) || NAME_KEY.test(key) || NATIONAL_ID_KEY.test(key);
 
 function redactSegments(s, field, hits, urlDepth = 0) {
@@ -299,10 +340,10 @@ function redactSegments(s, field, hits, urlDepth = 0) {
   }).join('/');
 }
 
-export function redactUrl(url, hits, path = 'url', urlDepth = 0) {
+export function redactUrl(url, hits, path = 'url', urlDepth = 0, context = {}) {
   if (!url) return url;
   const before = hits.length;
-  const structured = urlDepth < 3 ? redactStructuredUrl(url, hits, path, urlDepth + 1) : url;
+  const structured = urlDepth < 3 ? redactStructuredUrl(url, hits, path, urlDepth + 1, context) : url;
   // The authority is already handled. Scan individual tail components so URL
   // delimiters cannot become part of an email's local part.
   const masked = structured.replace(/^([a-z][a-z\d+.-]*:\/\/[^/?#]*)([\s\S]*)$/i, (_url, prefix, tail) =>
@@ -342,7 +383,7 @@ function redactEncodedInline(s, path, hits, key = '') {
   return out + s.slice(offsets[end]);
 }
 
-function redactStructuredUrl(url, hits, path, urlDepth) {
+function redactStructuredUrl(url, hits, path, urlDepth, context) {
   let u;
   try { u = new URL(url); } catch { return redactEmbedded(String(url), path, hits, '', urlDepth); }
   const before = hits.length;
@@ -354,11 +395,13 @@ function redactStructuredUrl(url, hits, path, urlDepth) {
     u.password = '';
   }
   u.pathname = redactSegments(u.pathname, `${path}.path`, hits, urlDepth);
+  const mixed = u.hostname === TOPMAILRU_HOST;
+  if (mixed) u.search = redactMixedQuery(u.search.slice(1), path, hits, urlDepth);
   const search = new URLSearchParams();
   let searchChanged = false;
-  for (const [k, v] of u.searchParams) {
+  for (const [k, v] of mixed ? [] : u.searchParams) {
     const key = redactInline(k, `${path}.query`, hits);
-    const masked = redactValue(k, v, `${path}.${key}`, hits, urlDepth);
+    const masked = redactValue(k, v, `${path}.${key}`, hits, urlDepth, context);
     search.append(key, masked);
     if (key !== k || masked !== v) searchChanged = true;
   }
@@ -383,7 +426,7 @@ function redactStructuredUrl(url, hits, path, urlDepth) {
 export function redactEvent(event) {
   const hits = [];
   const out = { ...event };
-  if (out.url) out.url = redactUrl(out.url, hits);
+  if (out.url) out.url = redactUrl(out.url, hits, 'url', 0, { vendor: out.vendor });
   if (out.params) {
     const context = { vendor: out.vendor };
     if (out.vendor === 'generic' && out.params._path && out.url) {
