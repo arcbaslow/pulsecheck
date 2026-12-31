@@ -322,7 +322,7 @@ function append(e) {
 // style, layout and paint while off screen, so showing thousands of rows at
 // once costs a screenful. The rows stay in the DOM for Tab and find in page.
 const CHUNK_ROWS = 50;
-const ROW_HEIGHT = 26.4; // a closed one-line row; only sizes chunks that are off screen
+const ROW_HEIGHT = 24; // a closed one-line row; only sizes chunks that are off screen
 
 // Chrome keeps about 3,000px around the viewport rendered. When a filter widens,
 // the chunks in that band can regain hundreds of rows in a single frame, so the
