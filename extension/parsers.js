@@ -3,6 +3,8 @@
 // and may return N events for one request (GA4 / Amplitude batches).
 // Order matters: specific vendors first, generic last.
 
+import { decodeBase64Json } from './payload.js';
+
 /** Build the request shape parsers consume. Kept chrome-free so tests can call it. */
 export function toRequest({ url, method = 'GET', body = '', transport = 'other' }) {
   let u;
@@ -254,6 +256,132 @@ const tiktok = {
   },
 };
 
+// --- mixpanel ----------------------------------------------------------
+// The SDK sends `data=<JSON or base64 JSON>` in a form body, or in the query
+// with api_method GET. Mixpanel recommends proxying through a first-party
+// domain, so the project token inside the payload identifies it on any host.
+const mixpanelRows = (r) => {
+  let data = r.q.data;
+  if (r.method === 'POST' && r.body) {
+    if (/^\s*[[{]/.test(r.body)) data = /"\$?token"/.test(r.body) ? r.body : '';
+    else data = /(^|&)data=/.test(r.body) ? urlencoded(r.body).data : '';
+  }
+  if (!data) return [];
+  const value = json(data) ?? decodeBase64Json(data);
+  return (Array.isArray(value) ? value : [value]).filter(isObject);
+};
+const isMixpanelRow = (e) =>
+  (typeof e.event === 'string' && isObject(e.properties) && typeof e.properties.token === 'string') ||
+  (typeof e.$token === 'string' && ('$distinct_id' in e || '$group_key' in e));
+
+const mixpanel = {
+  id: 'mixpanel',
+  match: (r) =>
+    (/(^|\.)mixpanel\.com$/.test(r.host) && /^\/(track|engage|groups|record)\/?$/.test(r.path)) ||
+    mixpanelRows(r).some(isMixpanelRow),
+  extract(r) {
+    // Replay chunks are counted, not decoded - they are recordings.
+    if (/^\/record\/?$/.test(r.path)) {
+      return [{ vendor: 'mixpanel', event: '(session_recording)', params: { replay_id: r.q.replay_id, seq: num(r.q.seq ?? '') } }];
+    }
+    return mixpanelRows(r).filter(isMixpanelRow).map((e) => {
+      if (e.properties) {
+        // `token` is the public project token. Renamed so redaction, which
+        // blanks any key called token, leaves the stream id readable.
+        const { token, ...props } = e.properties;
+        const auto = (k) => /^(\$|mp_)/.test(k);
+        const entries = Object.entries(props);
+        return {
+          vendor: 'mixpanel',
+          event: e.event || '(no event name)',
+          params: Object.fromEntries([...entries.filter(([k]) => !auto(k)), ['project_token', token], ...entries.filter(([k]) => auto(k))]),
+        };
+      }
+      const { $token, ...rest } = e;
+      const op = Object.keys(rest).find((k) => /^\$(set|set_once|unset|add|append|union|remove|delete)$/.test(k)) || 'update';
+      return { vendor: 'mixpanel', event: `(${'$group_key' in e ? 'group' : 'profile'} ${op})`, params: { ...rest, project_token: $token } };
+    });
+  },
+};
+
+// --- linkedin ----------------------------------------------------------
+// Without a LinkedIn cookie, /collect redirects to itself through li_sync with
+// cookiesTest / liSync added. The first request is the hit.
+const linkedin = {
+  id: 'linkedin',
+  match: (r) => r.host === 'px.ads.linkedin.com' && /^\/collect\/?$/.test(r.path) &&
+    !('cookiesTest' in r.q) && !('liSync' in r.q),
+  extract: (r) => [{ vendor: 'linkedin', event: r.q.conversionId ? 'conversion' : 'page_visit', params: { ...r.q } }],
+};
+
+// --- microsoft ads (UET) -----------------------------------------------
+const msads = {
+  id: 'msads',
+  match: (r) => /^bat\.bing\.(com|net)$/.test(r.host) && /^\/actionp?\/\d+\/?$/.test(r.path),
+  extract(r) {
+    const p = { ...r.q, ...(r.method === 'POST' ? form(r.body) : {}) };
+    return [{ vendor: 'msads', event: (p.evt === 'custom' ? p.ea : p.evt) || (p.evt ? `(${p.evt})` : '(no event name)'), params: p }];
+  },
+};
+
+// --- top.mail.ru -------------------------------------------------------
+// One counter serves Top.Mail.Ru, MyTracker and the VK Ads pixel. Parameters
+// are separated by `;` or `&`, sometimes both in one URL. /counter redirects
+// to /counter2 with the same parameters; only the first is a hit.
+const topmailru = {
+  id: 'topmailru',
+  match: (r) => r.host === 'top-fwz1.mail.ru' && /^\/(tracker|counter)\/?$/.test(r.path),
+  extract(r) {
+    const pairs = (s) => urlencoded(s.replace(/;/g, '&'));
+    const p = { ...pairs(new URL(r.url).search.slice(1)), ...(r.method === 'POST' && !json(r.body) ? pairs(r.body) : {}) };
+    // The counter script encodes page addresses twice.
+    for (const [k, v] of Object.entries(p)) {
+      if (/^https?%3a/i.test(v)) try { p[k] = decodeURIComponent(v); } catch { /* keep as sent */ }
+    }
+    if (p.params) p.params = json(p.params) ?? p.params; // reachGoal's own parameters
+    if (r.path.startsWith('/counter')) return [{ vendor: 'topmailru', event: 'page_view', params: p }];
+    // e=RG:<value>/<goal>. Any other code is shown as sent, not interpreted.
+    const goal = /^RG:([^/]*)\/(.+)$/.exec(p.e || '');
+    if (goal) {
+      p.goal = goal[2];
+      if (goal[1]) p.value = num(goal[1]);
+    }
+    return [{ vendor: 'topmailru', event: goal ? goal[2] : p.e || '(no event name)', params: p }];
+  },
+};
+
+// --- clarity -----------------------------------------------------------
+// Uploads are session recordings: `{e: envelope, a: analytics, p: playback}`.
+// Most are gzipped and unreadable here. From a plain one, take the project id
+// and page plus what the site itself sent: custom events and custom tags.
+const CLARITY_CUSTOM = 24;
+const CLARITY_VARIABLE = 34;
+const clarity = {
+  id: 'clarity',
+  match: (r) => /(^|\.)clarity\.ms$/.test(r.host) && r.method === 'POST' && /^\/collect\/?$/.test(r.path),
+  extract(r) {
+    const upload = json(r.body);
+    const recording = (params) => ({ vendor: 'clarity', event: '(session_recording)', params });
+    if (!Array.isArray(upload?.e)) return [recording({ decoded: false })];
+    const [, sequence, , , project_id] = upload.e;
+    const out = [recording({ project_id, sequence, page_url: upload.e[11] })];
+    for (const row of Array.isArray(upload.a) ? upload.a : []) {
+      if (!Array.isArray(row)) continue;
+      const [, type, ...data] = row;
+      if (type === CLARITY_CUSTOM) {
+        // One token is a bare event name, two are a name and its value.
+        const params = data.length > 1 ? { project_id, value: data[1] } : { project_id };
+        out.push({ vendor: 'clarity', event: String(data[0] || '(no event name)'), params });
+      } else if (type === CLARITY_VARIABLE) {
+        const params = { project_id };
+        for (let i = 0; i + 1 < data.length; i += 2) params[data[i]] = data[i + 1];
+        out.push({ vendor: 'clarity', event: '(set)', params });
+      }
+    }
+    return out;
+  },
+};
+
 // --- generic (last) ----------------------------------------------------
 // Purpose: nothing event-shaped is lost. An unknown sender on the page is
 // itself an audit finding.
@@ -315,7 +443,7 @@ const generic = {
   },
 };
 
-export const parsers = [gads, floodlight, ga4, meta, metrica, amplitude, tiktok, generic];
+export const parsers = [gads, floodlight, ga4, meta, metrica, amplitude, tiktok, mixpanel, linkedin, msads, topmailru, clarity, generic];
 
 /**
  * dataLayer messages arrive as plain objects, arrays, or gtag `arguments`

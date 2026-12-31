@@ -101,6 +101,59 @@ is not a parser (emitted when extract throws, or a specific match decodes nothin
   `cost`, custom `uN` variables and all other params. `ord` is an order id
   only when `qty` or `cost` exists; otherwise it is a cache buster.
 
+### mixpanel
+- Match: `mixpanel.com` hosts with path `/track`, `/engage`, `/groups` or
+  `/record`; on any other host, a `data` payload whose rows carry
+  `properties.token`, or `$token` with `$distinct_id` or `$group_key`.
+- Extract: `data` is JSON or base64 JSON, one object or a batch, in a form
+  body or in the query. Events keep their name and properties; `token` becomes
+  `project_token`. Profile and group updates are `(profile $set)`,
+  `(group $set)` and so on. `/record` is `(session_recording)`, not decoded.
+- Source: `mixpanel-browser` 2.88.0, by reading it and by running it in Chromium.
+
+### linkedin
+- Match: `px.ads.linkedin.com/collect`, without `cookiesTest` or `liSync`.
+  Those mark the redirect steps of a request already listed.
+- Extract: `conversion` with a `conversionId`, else `page_visit`. All query
+  params are kept: `pid` partner id, `eventId` dedup key, `oid` order id.
+- Source: [conversion tracking](https://learn.microsoft.com/en-us/linkedin/marketing/integrations/ads-reporting/conversion-tracking)
+  and [deduplication](https://learn.microsoft.com/en-us/linkedin/marketing/conversions/deduplication)
+  document the image pixel. The script's `v=2&fmt=js` request and the redirect
+  chain match the live script (31 December 2026) and [a published capture](https://jacobfilipp.com/solving-conversion-tracking-problems-on-linkedin-ads/).
+
+- Not listed: the script also POSTs gzipped website signals to `/wa/` (page visits,
+  clicks and a hashed-email field, `hem`). The body cannot be read synchronously.
+
+### msads
+- Match: `bat.bing.com` or `bat.bing.net`, path `/action/<n>`, or `/actionp/<n>` for consent
+  commands.
+- Extract: `pageLoad`, or the `ea` action of a `custom` event, `(custom)` without
+  one. `ti` is the tag id; `gv`/`gc` revenue and currency.
+- Source: [UET parameters](https://learn.microsoft.com/en-us/advertising/msa-help/hlp_ba_conc_uet_parameters_table).
+  `bat.bing.net`, `/actionp/`, `event_id` and the hashed `pid` come from running the
+  live `bat.js` (31 December 2026). `asc` is the tag's own consent state.
+
+### topmailru
+- Match: `top-fwz1.mail.ru`, path `/tracker` or `/counter`. One counter serves
+  Top.Mail.Ru, MyTracker and the VK Ads pixel. `/counter2` is a redirect target
+  and is skipped.
+- Extract: `/counter` is `page_view`. On `/tracker`, `e=RG:<value>/<goal>` is
+  the goal, with `value` when present; any other `e` is shown verbatim.
+  Parameters are split on both `;` and `&`.
+- Source: the `RG` format is in the [VK Ads offline events help](https://ads.vk.ru/en/help/general/sites/offline_events).
+  `/counter`, `params`, `pid`, `userid` and the per-hit timing params come from
+  running the live `code.js` (31 December 2026). `/counter2` rests on published
+  captures only. `RT/load` is the script's page timing hit.
+
+### clarity
+- Match: POST to `/collect` on a `clarity.ms` host.
+- Extract: `(session_recording)` per upload with project id, sequence and page.
+  A plain upload also yields its custom events by name and custom tags as
+  `(set)`. Playback is never retained. Most uploads are gzipped: they give
+  `decoded:false` and their custom events are not visible.
+- Source: `clarity-js` 0.8.78, by reading it and by running it in Chromium. The
+  `/collect` path is set by Microsoft's hosted loader and rests on a published capture.
+
 ### generic (last)
 - Match: POST with JSON body containing any of `event`, `event_name`,
   `event_type`, `en`, `e` at top level or in an `events[]` array; or GET
@@ -125,5 +178,6 @@ add a case alongside existing cases so old formats stay supported.
 
 ## Out of scope v0.1
 
-Adobe Analytics, Tealium, Segment, Matomo, VK/Top.Mail pixels. Candidates
-for v0.1.x by audit demand - VK pixel first if a client needs it.
+Adobe Analytics, Tealium, Segment, Matomo. The older VK retargeting pixel
+(`VK.Retargeting`) is documented only as a JavaScript API, so its request needs
+a real capture before a parser is written.

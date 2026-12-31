@@ -208,6 +208,160 @@ t('non-event traffic produces nothing', () => {
 // Sanitized live captures (GA4 + GTM + two Metrica counters + a first-party
 // collector). Domains and identifiers are examples; the wire formats are kept
 // intact because several cases below were misparsed before entering this table.
+console.log('mixpanel, linkedin, microsoft ads, top.mail.ru, clarity');
+
+const b64 = (v) => Buffer.from(JSON.stringify(v)).toString('base64');
+const exported = (events) => {
+  const s = buildSession({ startedAt: 1, page: 'https://example.kz/', events: events.map((e, i) => ({ ts: i + 1, seq: i + 1, source: 'network', page: 'https://example.kz/', ...e })) });
+  return { ...s, text: toJsonl(s) + toMarkdown(s) };
+};
+const mpTrack = (event, props = {}) => ({ event, properties: { $os: 'Windows', $insert_id: 'ins-' + event, time: 1754812800.1, distinct_id: '$device:abc', token: 'proj1', ...props } });
+const postData = (v) => 'data=' + encodeURIComponent(v);
+
+// Shapes from mixpanel-browser 2.88.0: _send_request, api-actions, session-recording.
+t('mixpanel batch = N events, own properties first, token kept as project_token', () => {
+  const ev = run('https://api-js.mixpanel.com/track/?verbose=1&ip=1&_=1', 'POST', postData(JSON.stringify([mpTrack('Sign up', { plan: 'pro' }), mpTrack('Open')])));
+  assert.deepEqual(ev.map((e) => [e.vendor, e.event, e.params.project_token]), [['mixpanel', 'Sign up', 'proj1'], ['mixpanel', 'Open', 'proj1']]);
+  assert.equal(Object.keys(ev[0].params)[0], 'time');
+  assert.equal(ev[0].params.plan, 'pro');
+  assert.ok(!('token' in ev[0].params));
+  assert.ok(exported(ev).text.includes('proj1'));
+});
+
+t('mixpanel through a first-party proxy is recognised in base64, by POST and GET', () => {
+  const data = b64(mpTrack('Покупка'));
+  for (const ev of [run('https://metrics.example.kz/mp/track/?ip=1', 'POST', postData(data)), run('https://metrics.example.kz/mp/track/?data=' + encodeURIComponent(data))]) {
+    assert.deepEqual(ev.map((e) => [e.vendor, e.event]), [['mixpanel', 'Покупка']]);
+  }
+});
+
+t('mixpanel does not claim unrelated data= bodies or token fields', () => {
+  assert.equal(run('https://example.kz/api/x', 'POST', 'data=' + b64({ a: 1 })).length, 0);
+  assert.equal(run('https://example.kz/api/login', 'POST', '{"event":"login","token":"t"}')[0].vendor, 'generic');
+  assert.equal(run('https://api-js.mixpanel.com/flags/?token=x').length, 0);
+});
+
+t('mixpanel profile, group and recording requests are named apart from events', () => {
+  assert.equal(run('https://api-eu.mixpanel.com/engage/', 'POST', postData(JSON.stringify([{ $set: { plan: 'pro' }, $token: 'proj1', $distinct_id: 'u1' }])))[0].event, '(profile $set)');
+  assert.equal(run('https://api-js.mixpanel.com/groups/', 'POST', postData(JSON.stringify({ $set: { a: 1 }, $token: 'proj1', $group_key: 'company', $group_id: 'x' })))[0].event, '(group $set)');
+  const [rec] = run('https://api-js.mixpanel.com/record/?%24device_id=dev-secret&replay_id=r1&seq=2', 'POST', 'binary');
+  assert.deepEqual([rec.event, rec.params], ['(session_recording)', { replay_id: 'r1', seq: 2 }]);
+  assert.ok(!exported([rec]).text.includes('dev-secret'));
+});
+
+t('mixpanel contact and identity fields are masked in params and in a base64 URL', () => {
+  const people = [{ $set: { $email: 'aigerim@example.kz', $phone: '87011234567', $name: 'Aigerim', $first_name: 'Aigerim' }, $token: 'proj1', $distinct_id: 'crm-778899' }];
+  const identify = mpTrack('$identify', { distinct_id: 'crm-778899', $user_id: 'crm-778899', $identified_id: 'crm-778899', $anon_distinct_id: 'anon-5544', $device_id: 'dev-5544', mp_name_tag: 'Aigerim' });
+  const alias = mpTrack('$create_alias', { alias: 'crm-778899', distinct_id: 'crm-778899' });
+  const events = [
+    ...run('https://api-js.mixpanel.com/engage/', 'POST', postData(JSON.stringify(people))),
+    ...run('https://m.example.kz/track/?data=' + encodeURIComponent(b64(identify))),
+    ...run('https://m.example.kz/track/?data=' + encodeURIComponent(b64(alias))),
+  ];
+  const { text, events: out, checks } = exported(events);
+  for (const leak of ['aigerim@', '87011234567', 'Aigerim', 'crm-778899', 'anon-5544', 'dev-5544']) assert.ok(!text.includes(leak), leak);
+  for (const e of out.slice(1)) {
+    const inner = Buffer.from(new URL(e.url).searchParams.get('data'), 'base64').toString();
+    assert.ok(inner.includes('$insert_id') && !/crm-778899|Aigerim|5544/.test(inner), inner);
+  }
+  assert.ok(checks.pii.some((p) => p.inUrl));
+  assert.equal(out[1].params.$insert_id, 'ins-$identify');
+});
+
+t('damaged mixpanel base64 is unparsed and its body does not reach the export', () => {
+  const body = 'data=' + b64(mpTrack('Open', { $email: 'aigerim@example.kz' })).slice(0, -9);
+  const ev = run('https://api-js.mixpanel.com/track/', 'POST', body);
+  assert.equal(ev[0].vendor, 'unparsed');
+  const { events: [e] } = exported(ev);
+  assert.ok(!e.raw.includes('eyJ'), e.raw);
+});
+
+// Documented image pixel, and the JS tag's request as published in debugging write-ups.
+t('linkedin page visit and conversion; cookie-test redirects are not hits', () => {
+  const [visit] = run('https://px.ads.linkedin.com/collect?v=2&fmt=js&pid=12345&time=1754812800000&url=https%3A%2F%2Fexample.kz%2F');
+  assert.deepEqual([visit.vendor, visit.event, visit.params.pid], ['linkedin', 'page_visit', '12345']);
+  const [conv] = run('https://px.ads.linkedin.com/collect/?pid=12345&conversionId=678&fmt=gif&eventId=e1&oid=A1');
+  assert.deepEqual([conv.event, conv.params.eventId, conv.params.oid], ['conversion', 'e1', 'A1']);
+  for (const q of ['&cookiesTest=true', '&cookiesTest=true&liSync=true']) assert.equal(run('https://px.ads.linkedin.com/collect?v=2&fmt=js&pid=12345' + q).length, 0);
+});
+
+// learn.microsoft.com: hlp_ba_conc_uet_parameters_table
+t('microsoft ads page load and custom event', () => {
+  const base = 'https://bat.bing.com/action/0?ti=4001&ver=2.3&mid=m1&rn=123456&msclkid=N';
+  assert.equal(run(base + '&evt=pageLoad&p=https%3A%2F%2Fexample.kz%2F')[0].event, 'pageLoad');
+  const [e] = run(base.replace('.com', '.net') + '&evt=custom&ea=purchase&ec=shop&gv=100&gc=KZT&transaction_id=T1&uid=crm-778899&pid=' + encodeURIComponent('em=' + 'a'.repeat(64)));
+  assert.deepEqual([e.vendor, e.event, e.params.gv], ['msads', 'purchase', '100']);
+  assert.equal(run(base + '&evt=custom')[0].event, '(custom)');
+  assert.equal(run('https://bat.bing.com/p/action/4001.js').length, 0);
+  const { text } = exported([e]);
+  assert.ok(!text.includes('crm-778899') && !text.includes('a'.repeat(64)));
+});
+
+// ads.vk.ru offline_events (tracker, e=RG:<value>/<goal>); /counter from the vendor's own pages.
+t('top.mail.ru goal with and without a value, page view, and the counter2 redirect', () => {
+  const [goal] = run('https://top-fwz1.mail.ru/tracker?id=3000000;e=RG%3A150/purchase;rb_clickid=c1');
+  assert.deepEqual([goal.vendor, goal.event, goal.params.id, goal.params.value, goal.params.rb_clickid], ['topmailru', 'purchase', '3000000', 150, 'c1']);
+  const [bare] = run('https://top-fwz1.mail.ru/tracker?js=13;id=3000000;e=RG%3A/addToCart');
+  assert.deepEqual([bare.event, 'value' in bare.params], ['addToCart', false]);
+  const [pv] = run('https://top-fwz1.mail.ru/counter?id=3000000&fixver=1;js=13;u=https%253A//example.kz/way/');
+  assert.deepEqual([pv.event, pv.params.js, pv.params.u], ['page_view', '13', 'https://example.kz/way/']);
+  assert.equal(run('https://top-fwz1.mail.ru/tracker?id=3000000;e=XX%2F1')[0].event, 'XX/1');
+  assert.equal(run('https://top-fwz1.mail.ru/counter2?id=3000000;js=13').length, 0);
+});
+
+t('top.mail.ru user ids and page-address PII are masked in params and in the ;-separated URL', () => {
+  const ev = run('https://top-fwz1.mail.ru/tracker?id=3000000;e=RG%3A/lead;userid=crm-778899;pid=site-4455;u=https%253A//example.kz/%253Fphone%253D87011234567%2526ok%253D1');
+  const { text, events: [e] } = exported(ev);
+  for (const leak of ['crm-778899', 'site-4455', '87011234567']) assert.ok(!text.includes(leak), leak);
+  assert.ok(e.url.startsWith('https://top-fwz1.mail.ru/tracker?id=3000000;e=RG%3A/lead;userid='), e.url);
+  const [li] = exported(run('https://px.ads.linkedin.com/collect/?pid=12345&fmt=gif')).events;
+  assert.equal(li.params.pid, '12345');
+});
+
+// Envelope and token order from clarity-js 0.8.78: envelope.ts, encode.ts, variable.ts.
+t('clarity reads custom events and tags from a plain upload and hides the identify hint', () => {
+  const body = JSON.stringify({ e: ['0.8.78', 3, 0, 900, 'projx', 'anon-user', 'sess', 1, 1, 1, 0, 'https://example.kz/'], a: [[10, 9, 5, 5], [11, 24, 'Lead sent'], [12, 24, 'step', 'two'], [13, 34, 'userHint', ['Aigerim'], 'plan', ['pro']]], p: [[1, 5, 'secret text']] });
+  const ev = run('https://q.clarity.ms/collect', 'POST', body);
+  assert.deepEqual(ev.map((e) => e.event), ['(session_recording)', 'Lead sent', 'step', '(set)']);
+  assert.deepEqual(ev[0].params, { project_id: 'projx', sequence: 3, page_url: 'https://example.kz/' });
+  assert.equal(ev[2].params.value, 'two');
+  const { text, checks } = exported(ev);
+  assert.ok(!/Aigerim|secret text|anon-user/.test(text));
+  assert.deepEqual(checks.vendors[0].ids, ['projx']);
+  assert.equal(run('https://q.clarity.ms/collect', 'POST', '\u001f\u008b..')[0].params.decoded, false);
+});
+
+// Requests made by the live code.js, bat.js and insight.min.js on 2026-12-31, ids replaced.
+t('live vendor scripts: params, consent command, hashed user data and repeated hits', () => {
+  const mail = (n, st) => `https://top-fwz1.mail.ru/tracker?_=0.${n};id=3000000;u=https%3A%2F%2Fshop.example%2Fcart;pid=crm-778899;title=Cart;s=1280*720;sid=a7e9;ver=60.6.0;st=1798742007153;ct=39/51/51/${n}/32;ni=10//4g/0/0/;params=%7B%22product_id%22%3A%22p1%22%2C%22email%22%3A%22a.person%40example.kz%22%7D;lvid=1798742007181%3A${st}%3A${n}%3A4ec4;visible=true;js=13;e=RG%3A150%2Fpurchase`;
+  const uet = (n) => `https://bat.bing.net/action/0?ti=4001000&Ver=2&mid=e6f9&bo=${n}&gv=100&gc=KZT&ea=purchase&pid=em%3D${'2f9a'.repeat(16)}%26ph%3D${'c87e'.repeat(16)}&evt=custom&asc=D&cdb=AQAA&rn=42388${n}`;
+  const events = [mail(3, 1798742008715), mail(4, 1798742008716), uet(4), uet(5)].flatMap((u) => run(u));
+  assert.deepEqual(events[0].params.params, { product_id: 'p1', email: 'a.person@example.kz' });
+  const { text, checks } = exported(events);
+  for (const leak of ['a.person@', 'crm-778899', '2f9a2f9a', 'c87ec87e']) assert.ok(!text.includes(leak), leak);
+  assert.deepEqual(checks.dupes.map((d) => [d.kind, d.a, d.b]), [['payload', 1, 2], ['payload', 3, 4]]);
+  const [consent] = run('https://bat.bing.net/actionp/0?ti=4001000&Ver=2&mid=e6f9&bo=1&evt=consent&src=update&cdb=AQAA&asc=D', 'POST');
+  assert.deepEqual([consent.vendor, consent.event, consent.params.asc], ['msads', 'consent', 'D']);
+});
+
+for (const [name, a, b, kind] of [
+  ['microsoft ads event_id', { vendor: 'msads', params: { ti: '1', event_id: 'E', gv: '1' } }, { params: { ti: '1', event_id: 'E', gv: '2' } }, 'dedup_key'],
+  ['mixpanel $insert_id', { vendor: 'mixpanel', params: { project_token: 'p', $insert_id: '1', x: 1 } }, { params: { project_token: 'p', $insert_id: '1', x: 2 } }, 'dedup_key'],
+  ['mixpanel same payload, new $insert_id', { vendor: 'mixpanel', params: { project_token: 'p', $insert_id: '1' } }, { params: { project_token: 'p', $insert_id: '2' } }, 'payload'],
+  ['mixpanel other project', { vendor: 'mixpanel', params: { project_token: 'p', $insert_id: '1' } }, { params: { project_token: 'q', $insert_id: '1' } }, undefined],
+  ['linkedin order id', { vendor: 'linkedin', params: { pid: '1', conversionId: '2', oid: 'A' } }, { params: { pid: '1', conversionId: '2', oid: 'A', time: 5 } }, 'order_id'],
+  ['linkedin same order, other conversion', { vendor: 'linkedin', params: { pid: '1', conversionId: '2', oid: 'A' } }, { params: { pid: '1', conversionId: '3', oid: 'A' } }, undefined],
+  ['microsoft ads new rn', { vendor: 'msads', params: { ti: '1', mid: 'm', rn: '1' } }, { params: { ti: '1', mid: 'm', rn: '2' } }, 'payload'],
+  ['microsoft ads order id', { vendor: 'msads', params: { ti: '1', mid: 'm', transaction_id: 'T' } }, { params: { ti: '1', mid: 'n', transaction_id: 'T' } }, 'order_id'],
+  ['top.mail.ru new rand', { vendor: 'topmailru', params: { id: '1', goal: 'x', rand: '1' } }, { params: { id: '1', goal: 'x', rand: '2' } }, 'payload'],
+  ['recordings', { vendor: 'clarity', event: '(session_recording)', params: { decoded: false } }, { params: { decoded: false } }, undefined],
+]) {
+  t(`duplicate check: ${name} is ${kind || 'not a suspect'}`, () => {
+    const first = { event: 'test', ...a };
+    assert.equal(exported([first, { ...first, ...b }]).checks.dupes[0]?.kind, kind);
+  });
+}
+
 console.log('live captures');
 
 t('metrica: real hit, counter from path, page-url decoded', () => {
