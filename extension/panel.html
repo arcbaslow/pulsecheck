@@ -195,6 +195,10 @@
   #err { display: flex; gap: 8px; align-items: center; padding: 7px 12px; background: var(--warn-tint); color: var(--warn); border-bottom: 1px solid var(--line); }
   #err:empty { display: none; }
 
+  #undoBar { display: flex; gap: 6px; align-items: center; padding: 3px 12px; background: var(--surface); color: var(--text-2); border-bottom: 1px solid var(--line); }
+  #undoBar[hidden] { display: none; }
+  #undo:not(:hover) { background: transparent; }
+
   .grid {
     display: grid; grid-template-columns: 74px 112px minmax(140px, 240px) minmax(0, 1fr) minmax(150px, 220px);
     column-gap: 14px; align-items: baseline; padding: 0 14px;
@@ -286,7 +290,7 @@
 <body>
   <header id="bar">
     <button id="rec" class="on" aria-pressed="true" title="Recording, click to pause"><span class="dot" aria-hidden="true"></span><span id="recLabel">Recording</span><span id="recTime" class="time">0:00</span></button>
-    <button id="clear" class="ghost" title="Clear the session; vendor filters are kept">Clear</button>
+    <button id="clear" class="ghost" title="Clear the session; you can undo for 60 seconds. Vendor filters are kept">Clear</button>
     <span class="api">
       <button id="all" class="toggle" aria-pressed="false" aria-haspopup="dialog" title="Record method, host, path, status and MIME type for non-static site requests">API context</button>
       <div id="apiConfirm" class="pop" role="dialog" aria-labelledby="apiTitle" hidden>
@@ -307,11 +311,12 @@
       <button id="jsonl" class="ghost" title="Whole session; the filter is not applied">Save .jsonl</button>
     </span>
   </header>
+  <div id="undoBar" hidden><span id="undoText" role="status"></span><button id="undo" class="ghost" title="Restore the cleared session and keep what was recorded since">Undo</button></div>
   <section id="overview">
     <div id="strip"><canvas id="pulse" role="img" aria-label="Session timeline: no events yet"></canvas><div id="tip" hidden></div></div>
     <div id="checks" role="group" aria-label="Live checks">
       <button class="check" data-check="dupe" aria-pressed="false" title="Show each repeated hit and the hit it repeats"><span class="num"><span>0</span></span><span class="lbl">Duplicates</span></button>
-      <button class="check" data-check="consent" aria-pressed="false" title="Hits sent while the consent they answer to was denied, excluding cookieless pings that Consent Mode allows; the export lists every observation"><span class="num"><span>0</span></span><span class="lbl">Consent issues</span></button>
+      <button class="check" data-check="consent" aria-pressed="false" title="Hits sent while the consent they answer to was denied, or before the page set a default that denies it, excluding cookieless pings that Consent Mode allows; the export lists every observation"><span class="num"><span>0</span></span><span class="lbl">Consent issues</span></button>
       <button class="check" data-check="pii" aria-pressed="false" title="Show events with fields that are masked in the export"><span class="num"><span>0</span></span><span class="lbl">Masked fields</span></button>
       <p class="legend" title="Bar height shows the source of each event"><span><i style="height: 10px"></i>network hit</span><span><i style="height: 7px"></i>consent</span><span><i style="height: 5px"></i>dataLayer</span></p>
     </div>

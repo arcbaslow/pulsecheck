@@ -3,6 +3,11 @@
 Pulsecheck is now available on the
 [Chrome Web Store](https://chromewebstore.google.com/detail/pulsecheck-tracking-audit/fcdnmpffnfcbfhkokkfnilicjbpjdmnp).
 
+## Unreleased
+
+- Flag hits sent before the page set a consent default that denies the storage they answer to. The panel counts them in Consent issues with a link to the default; Markdown has its own check line and JSONL a `beforeConsentDefault` field. Sites that never set a default are not flagged.
+- Offer Undo for 60 seconds after Clear. Undo puts the cleared session back and keeps what was recorded since. A double-click on Clear counts once.
+
 ## 0.2.2 - 2026-12-29
 
 - Fit the panel to narrow DevTools docks: below 860px the table has three columns, the Check text moves to a second line and wraps, and an expanded row stacks the reason above the JSON. The page and the event list do not scroll sideways from 360px up; vendor chips stay on one line and scroll inside their band.
