@@ -5,8 +5,10 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { parsePlan, checkPlan, planToMarkdown, findingText, findingReason } from '../extension/plan.js';
 import { parse, toRequest, parseDataLayer } from '../extension/parsers.js';
 import { redactEvent, looksLikePhone } from '../extension/redact.js';
+import { parseSession, compareSessions, compareToMarkdown, compareFileBase } from '../extension/compare.js';
 import { buildSession, toJsonl, toMarkdown, fileBase, liveChecks } from '../extension/export.js';
 
 let failed = 0;
@@ -1004,6 +1006,130 @@ t('phone detector rejects id-shaped numbers', () => {
   assert.equal(looksLikePhone('1234567890123456'), false, 'Meta pixel id');
 });
 
+console.log('tracking plan');
+
+const jsonPlan = (events) => parsePlan(JSON.stringify({ events }));
+const timeline = (events) => events.map((e, i) => ({ seq: i + 1, ts: 1000 + i, source: 'network', page: 'https://example.kz/', ...e }));
+const ga4Hit = (query) => ({ source: 'network', ...run('https://www.google-analytics.com/g/collect?v=2&tid=G-X&' + query)[0] });
+const texts = (check) => check.findings.map((f) => [f.seq, findingText(f)]);
+const PURCHASE = { purchase: { properties: { value: { type: 'number' }, currency: { type: 'string', enum: ['KZT', 'USD'] }, transaction_id: { type: 'string' }, items: { type: 'array' } } } };
+
+t('plan reads figma-taxonomy-gen JSON', () => {
+  const p = parsePlan(JSON.stringify({
+    $schema: 'https://json-schema.org/draft/2020-12/schema', title: 'MyApp Event Taxonomy',
+    events: { login_clicked: { description: 'd', category: 'Login', source: 'figma:node_id:1:14', sources: ['figma:node_id:1:14'],
+      properties: { platform: { type: 'string', description: '', enum: ['ios', 'web'] }, is_valid: { type: 'boolean', description: '' } } } },
+  }));
+  assert.deepEqual([...p.events.get('login_clicked')], [
+    ['platform', { types: ['string'], required: false, values: ['ios', 'web'] }],
+    ['is_valid', { types: ['boolean'], required: false, values: undefined }],
+  ]);
+  assert.equal(p.marksRequired, false);
+  assert.ok(p.notes[0].includes('every listed property is expected'));
+});
+
+t('plan reads list-shaped JSON, required lists and names what it does not check', () => {
+  const p = parsePlan(JSON.stringify([{ name: 'a', required: ['x', 'y'], properties: [{ name: 'x', type: ['string', 'null'], pattern: '^a' }, { name: 'z', type: 'money' }] }]));
+  assert.equal(p.marksRequired, true);
+  assert.deepEqual([...p.events.get('a')].map(([k, r]) => [k, r.types, r.required]), [['x', ['string', 'null'], true], ['z', [], false], ['y', [], true]]);
+  assert.ok(p.notes.join(' ').includes('money') && p.notes.join(' ').includes('pattern'));
+});
+
+t('plan reads review CSV, semicolons, quotes and names left blank below the first row', () => {
+  const p = parsePlan('\uFEFFEvent name;Property;Type;Required;Allowed values\r\nsign_up;method;text;yes;"email,google"\r\n;plan_id;int;no;\r\n\r\npage;;;;\r\n');
+  assert.deepEqual([...p.events.keys()], ['sign_up', 'page']);
+  assert.deepEqual([...p.events.get('sign_up')], [['method', { types: ['string'], required: true, values: ['email', 'google'] }], ['plan_id', { types: ['integer'], required: false, values: undefined }]]);
+  const review = parsePlan('Event Type,Category,Description,Property Name,Property Type,Property Description,Source Node ID,Source Node IDs\nlogin,Login,"a, ""b""\nc",ok,boolean,x,1:2,"[""1:2""]"\n');
+  assert.deepEqual([...review.events.get('login')], [['ok', { types: ['boolean'], required: false, values: undefined }]]);
+});
+
+t('plan reads the Amplitude Data CSV by value type and skips other objects', () => {
+  const p = parsePlan(['Object type,Object name,Property type,Event property name,Property value type,Property required,Property is array,Number is integer,Enum values',
+    'Event,buy,Event Property,qty,number,TRUE,,True,', 'Event,buy,Event Property,skus,string,,True,,', 'Event,buy,User Property,plan,string,TRUE,,,', 'Property Group,shared,,x,string,,,,'].join('\n'));
+  assert.deepEqual([...p.events.keys()], ['buy']);
+  assert.deepEqual([...p.events.get('buy')].map(([k, r]) => [k, r.types[0], r.required]), [['qty', 'integer', true], ['skus', 'array', false]]);
+});
+
+t('unreadable plans are rejected with a reason', () => {
+  for (const [text, reason] of [['', /empty/], ['{"events":', /not valid JSON/], ['{"a":1}', /No "events"/], ['{"events":{}}', /no events/],
+    ['PK\u0003\u0004xx', /Excel/], ['a,b\n1,2', /No event column/], ['event,property,required\na,b,maybe', /Row 2: "maybe"/], ['event,property\n,b', /Row 2 has no event name/],
+    ['event,property\na,"b', /unclosed quote/], ['{"events":{"a":{"properties":{"type":"object"}}}}', /property "type" is not an object/], ['{"events":[{"properties":{}}]}', /Event 1 has no name/],
+    ['{"events":[null]}', /Event 1 has no name/], ['{"events":{"a":{"properties":{"b":{"enum":[]}}}}}', /enum must be/]]) assert.throws(() => parsePlan(text), reason, text);
+});
+
+t('plan accepts a correct GA4 purchase sent under wire names', () => {
+  const c = checkPlan(jsonPlan(PURCHASE), timeline([ga4Hit('en=purchase&cu=KZT&epn.value=129&ep.transaction_id=A-1&pr1=idA~nmB')]));
+  assert.deepEqual(c.findings, []);
+  assert.deepEqual([c.seen, c.held], [1, ['ga4']]);
+});
+
+t('plan reports missing, empty, broken, mistyped and disallowed values', () => {
+  const c = checkPlan(jsonPlan(PURCHASE), timeline([ga4Hit('en=purchase&cu=EUR&ep.value=129&ep.transaction_id=undefined')]));
+  assert.deepEqual(c.findings[0].problems.map((p) => [p.prop, p.kind]), [['value', 'type'], ['currency', 'enum'], ['transaction_id', 'broken'], ['items', 'missing']]);
+  assert.equal(findingText(c.findings[0]), 'value is text, not a number and 3 more');
+  const [e] = timeline([ga4Hit('en=purchase&cu=EUR&ep.value=129&ep.transaction_id=undefined')]);
+  assert.equal(findingReason(c.findings[0], e), 'value is text, not a number; sent "129". currency is not an allowed value; sent "EUR"; the plan allows KZT, USD. transaction_id has no real value; sent "undefined". items is missing.');
+});
+
+t('optional properties may be absent or empty but not broken', () => {
+  const p = jsonPlan({ a: { required: ['x'], properties: { x: { type: 'string' }, y: { type: 'number' }, z: { type: 'string' } } } });
+  assert.deepEqual(texts(checkPlan(p, timeline([ga4Hit('en=a&ep.x=1&ep.z='), ga4Hit('en=a&ep.x='), ga4Hit('en=a&ep.x=1&ep.y=NaN')]))), [[2, 'x is empty'], [3, 'y has no real value']]);
+});
+
+t('query-string vendors are not held to types the wire cannot carry', () => {
+  const p = jsonPlan({ Purchase: { properties: { value: { type: 'number' }, content_ids: { type: 'array' } } } });
+  const meta = (q) => ({ source: 'network', ...run('https://www.facebook.com/tr/?id=1234567890123456&ev=Purchase&' + q)[0] });
+  assert.deepEqual(texts(checkPlan(p, timeline([meta('cd[value]=129&cd[content_ids]=[1]'), meta('cd[value]=abc&cd[content_ids]=[1]')]))), [[2, 'value is text, not a number']]);
+  const amplitude = { source: 'network', vendor: 'amplitude', event: 'Purchase', params: { value: '129', content_ids: [] } };
+  assert.deepEqual(texts(checkPlan(p, timeline([amplitude]))), [[1, 'value is text, not a number']]);
+});
+
+t('unplanned names: automatic events and senders outside the plan are left alone', () => {
+  const p = jsonPlan({ add_to_cart: {}, purchase: {} });
+  const c = checkPlan(p, timeline([ga4Hit('en=page_view'), ga4Hit('en=session_start'), ga4Hit('en=addToCart'), ga4Hit('en=promo'),
+    { vendor: 'meta', event: 'Purchase', params: {} }, { vendor: 'metrica', event: 'hit_pv', params: {} }, { source: 'datalayer', vendor: 'datalayer', event: 'trigger', params: {} },
+    { source: 'consent', vendor: 'consent', event: 'consent_default', params: {} }, { vendor: 'request', event: 'GET /x', params: {} }]));
+  assert.deepEqual(texts(c), [[3, 'Plan name is add_to_cart'], [4, 'Not in the plan']]);
+  assert.deepEqual([c.held, c.seen], [['ga4'], 0]);
+});
+
+t('a push without a hit is not coverage when a network sender follows the plan', () => {
+  const p = jsonPlan({ add_to_cart: {}, purchase: { properties: { value: { type: 'number' } } } });
+  const push = { source: 'datalayer', vendor: 'datalayer', event: 'purchase', params: { ecommerce: { value: '9' } } };
+  const both = checkPlan(p, timeline([push, ga4Hit('en=add_to_cart')]));
+  assert.deepEqual(both.coverage.map((x) => x.status), ['seen', 'pushed']);
+  assert.deepEqual([both.seen, both.findings.length], [1, 0]);
+  const only = checkPlan(p, timeline([push]));
+  assert.deepEqual([only.held, only.seen, texts(only)], [['dataLayer'], 1, [[1, 'value is text, not a number']]]);
+});
+
+t('no planned event at all reports nothing instead of flagging every hit', () => {
+  const c = checkPlan(jsonPlan({ a: {} }), timeline([ga4Hit('en=b')]));
+  assert.deepEqual([c.held, c.findings, c.seen], [[], [], 0]);
+});
+
+t('clipped payloads and Amplitude envelope fields do not count as missing', () => {
+  const p = jsonPlan({ a: { properties: { x: {}, platform: { type: 'string' } } } });
+  const c = checkPlan(p, timeline([{ vendor: 'amplitude', event: 'a', params: { x: 1 } }, { vendor: 'amplitude', event: 'a', params: {}, truncated: true }]));
+  assert.deepEqual(c.findings, []);
+  assert.ok(c.notes.some((n) => n.includes('Amplitude sends platform')));
+});
+
+t('plan and event names that match object members are plain names', () => {
+  const p = parsePlan('{"events":{"constructor":{"properties":{"toString":{"type":"string"}}},"__proto__":{}}}');
+  assert.deepEqual([...p.events.keys()], ['constructor', '__proto__']);
+  assert.deepEqual(texts(checkPlan(p, timeline([ga4Hit('en=constructor'), ga4Hit('en=valueOf')]))), [[1, 'toString is missing'], [2, 'Not in the plan']]);
+});
+
+t('plan export quotes redacted values and lines up with session seq', () => {
+  const p = jsonPlan({ sign_up: { properties: { email: { type: 'number' }, method: { type: 'string', enum: ['sms'] } } } });
+  const events = timeline([ga4Hit('en=page_view'), ga4Hit('en=sign_up&ep.email=jane%40example.com&ep.method=jane%40example.com'), ga4Hit('en=jane%40example.com')]);
+  const md = planToMarkdown(buildSession({ startedAt: 1000, page: 'https://example.kz/', events }), checkPlan(p, events), 'plan.json');
+  assert.ok(!md.includes('jane@example.com'));
+  assert.ok(md.includes('Planned events seen: **1 of 1**') && md.includes('- seq 2 (+0.0s) · **ga4** · `sign_up`: email is text, not a number'));
+  assert.ok(md.includes('- seq 3 '));
+});
+
 console.log('export');
 
 function maskedSession(input, ...secrets) {
@@ -1426,6 +1552,57 @@ t('document replay isolates reloads, regional evidence and late completions', ()
   assert.equal(s.events.at(-1).params.gcs, 'G111');
 });
 
+for (const [name, commands, hit, want, partial] of [
+  ['a claimed grant 49 ms before a denied default', [['default', 1049, 'denied']], {}, { gap: 49, regionDependent: false }],
+  ['no gcs on the hit', [['default', 1049, 'denied']], { params: {} }, { gap: 49, regionDependent: false }],
+  ['Meta does not read Consent Mode', [['default', 1049, 'denied']], { vendor: 'meta', params: {} }, { gap: 49, regionDependent: false }],
+  ['denied everywhere, regions included', [['default', 1040, 'denied', ['DE']], ['default', 1049, 'denied']], {}, { gap: 40, regionDependent: false }],
+  ['denied in some regions only', [['default', 1040, 'denied', ['DE']], ['default', 1049, 'granted']], {}, { gap: 40, regionDependent: true }],
+  ['a later update does not excuse it', [['default', 1049, 'denied'], ['update', 1100, 'granted']], {}, { gap: 49, regionDependent: false }],
+  ['no consent commands at all', [], {}],
+  ['an update but never a default', [['update', 1049, 'denied']], {}],
+  ['a granted default', [['default', 1049, 'granted']], {}],
+  ['the hit already claims denied', [['default', 1049, 'denied']], { params: { gcs: 'G100' } }],
+  ['the default came first', [['default', 900, 'denied'], ['default', 1049, 'denied']], {}],
+  ['a snapshot default has no known time', [['default', 1049, 'denied', undefined, true]], {}],
+  ['a live default repeating a snapshot one', [['default', 1049, 'denied', undefined, true], ['default', 1200, 'denied']], {}],
+  ['a gap inside clock precision', [['default', 1001, 'denied']], {}],
+  ['another document', [['default', 1049, 'denied']], { documentId: 'other' }],
+  ['an unmatched hit', [['default', 1049, 'denied']], { documentId: undefined }],
+  ['a vendor outside the consent checks', [['default', 1049, 'denied']], { vendor: 'metrica' }],
+  ['a document with a gap in its record', [['default', 1049, 'denied']], {}, undefined, new Set(['doc'])],
+]) {
+  t('hit before the consent default: ' + name, () => {
+    const events = [
+      { documentId: 'doc', seq: 1, ts: 1000, source: 'network', vendor: 'ga4', event: 'page_view', params: { gcs: 'G111' }, page: 'https://x.test/', beforeConsentDefault: 'forged', ...hit },
+      ...commands.map(([action, ts, value, region, historical], i) => ({
+        documentId: 'doc', seq: i + 2, ts, source: 'consent', vendor: 'consent', event: 'consent_' + action,
+        params: { analytics_storage: value, ad_storage: value, ...(region && { region }) }, page: 'https://x.test/', ...(historical && { historical }),
+      })),
+    ];
+    const s = buildSession({ startedAt: 0, page: '', events, partialDocuments: partial });
+    assert.deepEqual(liveChecks(events, partial).early, s.checks.early);
+    const line = JSON.parse(toJsonl(s).split('\n').find((l) => l.includes('page_view')));
+    const md = toMarkdown(s);
+    if (!want) {
+      assert.deepEqual(s.checks.early, []);
+      assert.equal(line.beforeConsentDefault, undefined);
+      assert.ok(!md.includes('before the default at seq'));
+      const live = commands.some(([action, , , , historical]) => action === 'default' && !historical);
+      assert.match(md, live ? /before the consent default: \*\*0\*\*/ : /before the consent default: \*\*not checked\*\*/);
+      return;
+    }
+    const key = hit.vendor === 'meta' ? 'ad_storage' : 'analytics_storage';
+    assert.equal(s.checks.early.length, 1);
+    const { gap, regionDependent, defaultSeq } = s.checks.early[0];
+    assert.deepEqual({ gap, regionDependent, defaultSeq, key: s.checks.early[0].key }, { ...want, defaultSeq: 2, key });
+    assert.deepEqual(line.beforeConsentDefault, { key, seq: 2, gap, ...(regionDependent && { regionDependent }) });
+    assert.match(md, new RegExp(`before the consent default: \\*\\*${regionDependent ? 0 : 1}\\*\\*`));
+    assert.ok(md.includes(`sent ${gap}ms before the default at seq 2 set ${key}=denied`));
+    assert.deepEqual(s.checks.consent, [], 'one hit, one finding');
+  });
+}
+
 t('live checks match the export checks', () => {
   const t0 = 1754812800000;
   const page = 'https://shop.example/cart';
@@ -1723,6 +1900,118 @@ t('empty session still exports', () => {
   assert.ok(toMarkdown(s).includes('| dataLayer pushes dropped (tap buffer full) | 0 |'));
   assert.ok(toMarkdown(s).includes('| Events with clipped payloads (200 keys / depth 6) | 0 |'));
   assert.ok(!toMarkdown(s).includes('Pre-recording dataLayer entries'));
+});
+
+console.log('session comparison');
+
+// Builds a file the way the panel does, so baselines here are real exports.
+const dump = (events, over = {}) => toJsonl(buildSession({
+  startedAt: 1000, page: 'https://x.kz/', ...over,
+  events: events.map(([event, params = {}, e = {}], i) => ({ type: 'event', seq: i + 1, ts: 1000 + i * 100, source: 'network', vendor: 'ga4', event, page: 'https://x.kz/', ...e, params: { tid: 'G-A', ...params } })),
+}));
+const diff = (a, b) => compareSessions(parseSession(typeof a === 'string' ? a : dump(a)), parseSession(typeof b === 'string' ? b : dump(b)));
+const shape = (r) => r.rows.map((x) => [x.status, (x.cur || x.base).event, ...x.changes.map((c) => `${c.kind} ${c.path}`)].join(' '));
+
+t('an export compared with itself has no differences', () => {
+  const file = dump([['page_view'], ['purchase', { items: [{ item_id: 'A' }], empty: [], email: 'jane@mail.com', phone: '+77011234567' }]]);
+  const r = diff(file, file);
+  assert.deepEqual(r.counts, { missing: 0, added: 0, changed: 0, same: 2 });
+  assert.equal(r.rows[1].cur.params.email, 'j***@***.com', 'the second pass keeps the mask');
+  assert.equal(r.rows[1].cur.params.phone, '+7********67');
+});
+
+t('missing, added and changed events and nested parameters', () => {
+  const r = diff(
+    [['page_view'], ['add_to_cart', { value: 1 }], ['purchase', { value: 129, currency: 'USD', items: [{ item_id: 'A', price: 5 }] }]],
+    [['page_view'], ['purchase', { value: '129', coupon: 'X', items: [{ item_id: 'A', price: 6 }] }], ['refund']],
+  );
+  assert.deepEqual(shape(r), ['same page_view', 'missing add_to_cart', 'changed purchase changed value missing currency changed items[0].price added coupon', 'added refund']);
+  assert.deepEqual([r.rows[2].changes[0].from, r.rows[2].changes[0].to], [129, '129'], 'type changes count');
+});
+
+t('repeated events: a dropped first occurrence is one missing event, not a shifted chain', () => {
+  const r = diff([['view_item', { id: 1 }], ['view_item', { id: 2 }], ['view_item', { id: 3 }]], [['view_item', { id: 2 }], ['view_item', { id: 3 }]]);
+  assert.deepEqual(shape(r), ['missing view_item', 'same view_item', 'same view_item']);
+  assert.equal(r.rows[0].base.params.id, 1);
+});
+
+t('repeated events: page path decides before order', () => {
+  const at = (p) => ({ page: 'https://x.kz' + p });
+  const r = diff([['view', { a: 1 }, at('/cart')], ['view', { a: 1 }, at('/pay')]], [['view', { a: 2 }, at('/pay')], ['view', { a: 3 }, at('/thanks')]]);
+  assert.deepEqual(r.rows.map((x) => [x.base.page, x.cur.page]), [['https://x.kz/pay', 'https://x.kz/pay'], ['https://x.kz/cart', 'https://x.kz/thanks']]);
+});
+
+t('an extra duplicate is an added event', () => {
+  assert.deepEqual(diff([['purchase']], [['purchase'], ['purchase']]).counts, { missing: 0, added: 1, changed: 0, same: 1 });
+});
+
+t('a lost stream is missing; a replaced stream is a changed ID', () => {
+  const two = [['page_view'], ['page_view', { tid: 'G-B' }]];
+  assert.deepEqual(shape(diff(two, [['page_view'], ['page_view']])), ['same page_view', 'missing page_view', 'added page_view']);
+  assert.deepEqual(shape(diff(two, [['page_view'], ['page_view', { tid: 'G-C' }]])), ['same page_view', 'changed page_view changed tid']);
+});
+
+t('per-run IDs only count when they stop being set, and session counters never do', () => {
+  const run1 = { event_id: 'e1', transaction_id: 'A-1', cid: '1.2', _s: 1, _et: 5, sr: '1x1' };
+  assert.equal(diff([['purchase', run1]], [['purchase', { event_id: 'e2', transaction_id: 'A-2', cid: '3.4', _s: 4 }]]).counts.same, 1);
+  assert.deepEqual(shape(diff([['purchase', run1]], [['purchase', { transaction_id: 'undefined', cid: '3.4' }]])), ['changed purchase missing event_id changed transaction_id']);
+  const layer = { source: 'datalayer', vendor: 'datalayer' };
+  assert.deepEqual(shape(diff([['x', { r: 1 }, layer]], [['x', { r: 2 }, layer]])), ['changed x changed r'], 'short wire names are ordinary keys in the dataLayer');
+});
+
+t('a new collection host is reported', () => {
+  const url = (host) => ({ url: `https://${host}/g/collect?v=2` });
+  assert.deepEqual(shape(diff([['page_view', {}, url('www.google-analytics.com')]], [['page_view', {}, url('sgtm.x.kz')]])), ['changed page_view changed request host']);
+});
+
+t('API context rows and recording chunks are not compared', () => {
+  assert.deepEqual(diff([['GET /a', {}, { vendor: 'request' }], ['webvisor', {}, { vendor: 'metrica' }]], []).rows, []);
+});
+
+t('array params and non-string event names from a page round-trip', () => {
+  const file = dump([[42, {}, { vendor: 'amplitude' }]]).replace(/"params":\{[^}]*\}/, '"params":["a"]');
+  assert.equal(diff(file, file).counts.same, 1);
+});
+
+t('a baseline with unmasked data is redacted before it is shown or exported', () => {
+  const file = dump([['lead', { x: 1 }], ['login']]).replace('"x":1', '"email":"jane@mail.com","note":"call +77011234567"')
+    .replace('"page":"https://x.kz/"', '"page":"https://x.kz/?email=jane@mail.com"');
+  const md = compareToMarkdown(diff(file, dump([['login']])), 'a|b.jsonl');
+  assert.ok(md.includes('j***@***.com') && md.includes('a\\|b.jsonl'));
+  assert.ok(!md.includes('jane') && !md.includes('77011234567'));
+});
+
+t('comparison Markdown lists every difference, the matching rule and capture losses', () => {
+  const r = diff(dump([['a', { v: 1 }], ['b']], { capture: { dropped: 2 } }), [['a', { v: 2 }], ['c`|\n# x']]);
+  const md = compareToMarkdown(r, 'base.jsonl');
+  assert.ok(md.includes('Missing: **1**, added: **1**, changed: **1**, unchanged: **0**'));
+  assert.ok(md.includes('  - changed `v`: `1` to `2`'));
+  assert.ok(md.includes('The baseline lost 2 dataLayer pushes'));
+  assert.ok(md.includes('## How events were matched'));
+  assert.ok(!md.includes('\n# x'), 'page text cannot start a heading');
+  assert.equal(compareFileBase(r), 'pulsecheck-compare-x.kz-1970-01-01-00-00');
+});
+
+const good = dump([['page_view']]);
+const header = (over) => JSON.stringify({ ...JSON.parse(good.split('\n')[0]), ...over }) + '\n';
+for (const [name, text, message] of [
+  ['empty file', ' \n', /empty/],
+  ['Markdown export', '# Pulsecheck - tracking session', /Save \.jsonl/],
+  ['other JSON', '{"a":1}', /not a session header/],
+  ['null-like first line', '{', /Line 1 is not valid JSON/],
+  ['newer schema', header({ schema: 2 }), /Schema version 2 is not supported.*reads schema 1/],
+  ['schema as text', header({ schema: '1' }), /Schema version "1" is not supported/],
+  ['no schema', header({ schema: undefined }), /no schema version/],
+  ['bad start time', header({ startedAt: 1e99 }), /start time/],
+  ['cut-off line', good.slice(0, -20), /Line 2 is not valid JSON/],
+  ['row that is not an event', good + '\n[]\n', /Line 4 is not a schema 1 event/],
+  ['event without params', header({}) + '{"type":"event","seq":1,"ts":1,"source":"network","vendor":"ga4","event":"x"}', /Line 2 is not a schema 1 event/],
+  ['unusable URL', header({}) + '{"type":"event","seq":1,"ts":1,"source":"network","vendor":"generic","event":"x","url":"nope","params":{"_path":"/x"}}', /Line 2 could not be read/],
+]) t('rejects a baseline: ' + name, () => assert.throws(() => parseSession(text), message));
+
+t('accepts a BOM, CRLF, a header-only file and the signal-tap alias', () => {
+  assert.equal(parseSession('\uFEFF' + good.replace(/\n/g, '\r\n')).events.length, 1);
+  assert.equal(parseSession(header({ tool: 'signal-tap' })).events.length, 0);
 });
 
 console.log(failed ? `\n${failed} failed` : '\nall passed');

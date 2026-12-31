@@ -60,14 +60,16 @@ deliberate: this is a recorder you consciously run, not something always on.
 | Control | What it does |
 |---|---|
 | **Recording** | Red and pulsing while capturing. Click to pause and resume. |
-| **Clear** | Starts a new audit and restarts the clock. Only requests and pushes known to have started strictly after the latest Clear are included. The click’s own millisecond, unknown starts and snapshots of pages that were already loading are omitted; a page loaded after Clear keeps its early pushes. Consent evidence starts fresh. Clear leaves the site’s consent settings alone. |
+| **Clear** | Starts a new audit and restarts the clock. Only requests and pushes known to have started strictly after the latest Clear are included. The click’s own millisecond, unknown starts and snapshots of pages that were already loading are omitted; a page loaded after Clear keeps its early pushes. Consent evidence starts fresh. Clear leaves the site’s consent settings alone. **Undo** is offered for 60 seconds: it restores the cleared session and keeps what was recorded since. |
 | **API context** | Off by default. Adds method, host, path, status and MIME type for non-static site requests. Request bodies and query strings are excluded. |
 | **Scenario** | Free text, written into the dump header. |
 | **Filter** | Substring match across event name, vendor, URL and parameters. |
 | Vendor chips | Click to show or hide a vendor. Each chip shows how many events that vendor sent. |
 | **Captured / As exported** | In an expanded row with masked values: switch the JSON between the captured payload and the redacted export. Lines that differ are tinted. |
 | **Save .md** | The audit artifact. |
-| **.jsonl** | The machine-readable version of the same session. |
+| **Save .jsonl** | The machine-readable version of the same session. |
+| **Compare** | Load a `.jsonl` saved earlier and list missing, added and changed events and parameters against this session. The baseline stays after Clear until **Remove**. |
+| **Check against a plan** | Load a tracking plan as JSON or CSV. Hits that break the plan are flagged, and the band shows how many planned events were seen. The plan stays after Clear until **Remove plan**. |
 
 Click any row to expand its full parameters.
 
@@ -98,7 +100,7 @@ Two files, same content, from one redaction pass:
   diffing and linting.
 
 The automatic checks cover duplicate suspects, events sent while consent was
-denied, where PII appeared, and how much traffic no parser recognised. They
+denied or before the page set a default that denies it, where PII appeared, and how much traffic no parser recognised. They
 are mechanical starting points - the analysis is the LLM's job.
 
 ## Privacy

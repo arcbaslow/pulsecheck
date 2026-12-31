@@ -3,6 +3,18 @@
 Pulsecheck is now available on the
 [Chrome Web Store](https://chromewebstore.google.com/detail/pulsecheck-tracking-audit/fcdnmpffnfcbfhkokkfnilicjbpjdmnp).
 
+## 0.3.0 - Unreleased
+
+- Flag hits sent before the page set a consent default that denies the storage they answer to. The panel counts them in Consent issues with a link to the default; Markdown has its own check line and JSONL a `beforeConsentDefault` field. Sites that never set a default are not flagged.
+- Offer Undo for 60 seconds after Clear. Undo puts the cleared session back and keeps what was recorded since. A double-click on Clear counts once.
+- Compare the current session with a saved .jsonl: missing, added and changed events and parameters, updated while recording, with a redacted Markdown export. Unsupported schema versions and damaged files are rejected with the reason. See `docs/compare.md`.
+- Keep the shape of email and phone masks when an already exported value is redacted again.
+- Check the session against a tracking plan in JSON or CSV: planned events not seen, unplanned names, missing properties, wrong types and disallowed values, updated while recording, with a redacted Markdown export. See `docs/tracking-plan.md`.
+- Restyle the panel and the popup with the Material 3 colours, shapes and type scale that Chrome DevTools uses, in light and dark: pill buttons, filter chips, a segmented payload switch, sentence-case column headers and 12px text. Rows are 24px instead of 26px.
+- Lighten the consent, Meta and Amplitude colours in the dark theme, raise the contrast of secondary text and show pressed buttons in forced-colours mode.
+- Stop the vendor chips from being cut off below 860px when the event list is long.
+- Keep the event name in view when a Go to link opens a row taller than the list.
+
 ## 0.2.2 - 2026-12-29
 
 - Fit the panel to narrow DevTools docks: below 860px the table has three columns, the Check text moves to a second line and wraps, and an expanded row stacks the reason above the JSON. The page and the event list do not scroll sideways from 360px up; vendor chips stay on one line and scroll inside their band.
@@ -12,6 +24,7 @@ Pulsecheck is now available on the
 - Add a Go to link from a consent finding to the consent command that denied the storage.
 - Show the event name and, for unparsed records, the raw body in the expanded JSON and in Copy redacted JSON.
 - Keep the API context confirmation inside the panel below 640px.
+- Keep filtering fast in long sessions: at 5,000 events a filter keystroke reaches the screen in about 20 ms instead of about 190 ms, and the slowest one in about 30 ms instead of about 830 ms. Rows stay in place and are hidden, so expanded rows stay open while you filter. `node tools/bench-filter.mjs` repeats the measurement.
 - Mask multipart form bodies part by part under each part's name, in parameters and in unparsed `raw` bodies.
 - Replay consent per page load: a fresh document no longer inherits consent commands from the previous one, and single-page route changes keep them. A network hit gets a consent state only when it matches one main-frame resource entry by URL and start time; otherwise its consent is left unknown and raises no finding.
 - Keep the early `dataLayer` pushes, including the consent default, of a page loaded after Clear.

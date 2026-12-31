@@ -2,9 +2,11 @@
 // Nothing is persisted, nothing leaves the machine. Closing DevTools ends the
 // session on purpose: this is a recorder you run, not always-on surveillance.
 
+import { parsePlan, checkPlan, planToMarkdown, findingText, findingReason, STATUS_TEXT } from './plan.js';
 import { parse, toRequest, parseDataLayer } from './parsers.js';
 import { buildSession, liveChecks, toMarkdown, toJsonl, fileBase } from './export.js';
 import { redactEvent } from './redact.js';
+import { parseSession, compareSessions, compareToMarkdown, compareFileBase, showValue, summarise } from './compare.js';
 
 const state = {
   recording: true,
@@ -15,18 +17,28 @@ const state = {
   dropped: 0,
   startedAt: Date.now(),
   clearedAt: null,
+  documentId: null,
+  // Documents whose consent record has a gap: `clearedDocs` from Clear, `gapDocs`
+  // from a pause or dropped pushes. A hit there is never called early.
+  clearedDocs: new Set(),
+  gapDocs: new Set(),
+  undo: null,
   page: '',
   userAgent: '',
   filter: '',
   hidden: new Set(),
   focus: null,
   flags: new Map(),
-  rows: new Map(),
-  lastPage: null,
-  list: [],
+  rows: new Map(), // event -> row element, for every event; filtered rows are hidden
+  heads: new Map(), // first event of a page run -> page header element
+  list: [], // every event, in row order
+  head: null, // last page header
+  chunk: null, // last chunk of rows
+  lastPage: null, // page of the last visible row
   pageNo: new Map(),
   selected: null,
   asExported: false,
+  baseline: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -66,11 +78,18 @@ function isMetricaRedirect(entry) {
 }
 
 chrome.devtools.network.onRequestFinished.addListener((entry) => {
-  if (!state.recording) return;
+  if (state.recording) capture(entry);
+});
+
+function capture(entry, replayed) {
   try {
-    if (isMetricaRedirect(entry)) return;
+    // Undo replays an entry that already went through the redirect check.
+    if (!replayed && isMetricaRedirect(entry)) return;
     const start = typeof entry.startedDateTime === 'string' ? Date.parse(entry.startedDateTime) : NaN;
-    if (state.clearedAt !== null && !(start > state.clearedAt)) return;
+    if (state.clearedAt !== null && !(start > state.clearedAt)) {
+      state.undo?.late.push(() => capture(entry, true));
+      return;
+    }
     const ts = Number.isFinite(start) ? start : Date.now();
     const req = toRequest({
       url: entry.request.url,
@@ -96,17 +115,18 @@ chrome.devtools.network.onRequestFinished.addListener((entry) => {
   } catch (err) {
     fail('capture', 'Request capture failed: ' + err.message);
   }
-});
+}
 
 // HAR has a start time but no documented initiator document ID. Correlate
 // with a unique main-frame Resource Timing entry, never the current page URL.
+// The answer only touches the rows it was asked for, so one that returns after
+// Clear cannot reach the new session but is kept if Clear is undone.
 // Keep the hit even when evaluation fails or the timing buffer has rolled off.
 function matchDocument(rows, start, url) {
-  const session = state.events;
   chrome.devtools.inspectedWindow.eval(
     'window.__pulsecheck?.resources?.(' + start + ')',
     (result, err) => {
-      if (err || session !== state.events || !Array.isArray(result?.names)) return;
+      if (err || !Array.isArray(result?.names)) return;
       if (result.names.filter(name => name === url).length !== 1) return;
       for (const row of rows) row.documentId = result.documentId;
       scheduleChecks();
@@ -149,28 +169,37 @@ function drain() {
       let payload;
       try { payload = JSON.parse(res); } catch { return; }
       if (payload.page) state.page = payload.page;
+      state.documentId = payload.documentId;
+      // Clear may have removed the earlier commands of a document it cut in two.
+      if (state.clearedAt !== null && !(payload.startedAt > state.clearedAt)) state.clearedDocs.add(payload.documentId);
+      if (payload.dropped) state.gapDocs.add(payload.documentId);
       state.dropped += payload.dropped || 0;
       if (state.dropped > 0) fail('buffer', state.dropped + ' dataLayer pushes dropped: the tap buffer was full');
-      for (const item of payload.items) {
-        // Historical snapshots have an observation time, not a known push time.
-        // They are after Clear only when the whole document started after it.
-        const since = item.historical ? payload.startedAt : item.ts;
-        if (state.clearedAt !== null && !(since > state.clearedAt)) continue;
-        const d = parseDataLayer(item.msg);
-        add({
-          source: d.source || 'datalayer',
-          vendor: d.source === 'consent' ? 'consent' : 'datalayer',
-          event: d.event,
-          params: item.layer === 'dataLayer' ? d.params : { ...d.params, _layer: item.layer },
-          ts: item.ts,
-          documentId: payload.documentId,
-          page: item.page,
-          historical: item.historical,
-          truncated: item.truncated,
-        });
-      }
+      for (const item of payload.items) addPush(item, payload);
     },
   );
+}
+
+function addPush(item, payload) {
+  // Historical snapshots have an observation time, not a known push time.
+  // They are after Clear only when the whole document started after it.
+  const since = item.historical ? payload.startedAt : item.ts;
+  if (state.clearedAt !== null && !(since > state.clearedAt)) {
+    state.undo?.late.push(() => addPush(item, payload));
+    return;
+  }
+  const d = parseDataLayer(item.msg);
+  add({
+    source: d.source || 'datalayer',
+    vendor: d.source === 'consent' ? 'consent' : 'datalayer',
+    event: d.event,
+    params: item.layer === 'dataLayer' ? d.params : { ...d.params, _layer: item.layer },
+    ts: item.ts,
+    documentId: payload.documentId,
+    page: item.page,
+    historical: item.historical,
+    truncated: item.truncated,
+  });
 }
 
 // --- session -----------------------------------------------------------
@@ -195,19 +224,26 @@ function add(ev) {
   if (!state.pageNo.has(e.page)) state.pageNo.set(e.page, state.pageNo.size + 1);
   // Consent stamping and final numbering happen in buildSession, over a
   // time-sorted timeline - `seq` here is only capture order for the UI.
-  if (visible(e)) {
-    const empty = $('empty');
-    if (empty) empty.remove();
-    append(e);
-  } else if (!state.shown) renderEmpty();
+  append(e);
+  renderEmpty();
   paint();
   scheduleChecks();
   drawStrip();
   return e;
 }
 
-const matches = (e) =>
-  !state.filter || (e.event + ' ' + e.vendor + ' ' + (e.url || '') + ' ' + JSON.stringify(e.params)).toLowerCase().includes(state.filter);
+// Built on the first filter that reaches the event, then reused per keystroke.
+const haystacks = new WeakMap();
+function haystack(e) {
+  let text = haystacks.get(e);
+  if (text === undefined) {
+    text = (e.event + ' ' + e.vendor + ' ' + (e.url || '') + ' ' + JSON.stringify(e.params)).toLowerCase();
+    haystacks.set(e, text);
+  }
+  return text;
+}
+
+const matches = (e) => !state.filter || haystack(e).includes(state.filter);
 
 const visible = (e) =>
   !state.hidden.has(e.vendor) && matches(e) &&
@@ -246,41 +282,152 @@ function pageLabel(url) {
 // so a late push is slotted in before newer rows of the same page; one that
 // lands on a page boundary rebuilds the list instead.
 function append(e) {
-  const shown = state.list;
-  let i = shown.length;
-  while (i > 0 && shown[i - 1].ts > e.ts) i--;
-  if (i < shown.length) {
-    const prev = shown[i - 1];
-    const next = shown[i];
+  const all = state.list;
+  let i = all.length;
+  while (i > 0 && all[i - 1].ts > e.ts) i--;
+  if (i < all.length) {
+    const prev = all[i - 1];
+    const next = all[i];
     if (next.page !== e.page || (prev && prev.page !== e.page)) {
       queueRepaint();
       return;
     }
-    const el = row(e);
-    state.rows.set(e, el);
-    list.insertBefore(el, state.rows.get(next));
-    shown.splice(i, 0, e);
+    const before = state.rows.get(next);
+    const el = rowFor(e);
+    before.parentNode.insertBefore(el, before);
+    if (state.heads.has(next)) {
+      state.heads.set(e, state.heads.get(next));
+      state.heads.delete(next);
+    }
+    all.splice(i, 0, e);
+    el.hidden = !visible(e);
+    if (el.hidden) return;
+    // Page headers can only change when this is the first visible row of its run.
+    if (before.hidden && (!prev || state.rows.get(prev).hidden)) return applyFilter();
     state.shown++;
+    sizeChunk(el.parentNode, el.parentNode.shown + 1);
     return;
   }
-  if (e.page !== state.lastPage) {
-    state.lastPage = e.page;
-    const head = document.createElement('div');
-    head.className = 'page';
-    const n = document.createElement('span');
-    n.textContent = 'Page ' + state.pageNo.get(e.page);
-    const path = document.createElement('span');
-    path.className = 'path';
-    path.textContent = pageLabel(e.page);
-    path.title = pageLabel(e.page) + ' · Network rows show the last inspected page observed by completion. The initiator may differ.';
-    head.append(n, path);
-    list.appendChild(head);
-  }
-  const el = row(e);
-  state.rows.set(e, el);
-  list.appendChild(el);
-  shown.push(e);
+  const el = place(list, e, all[i - 1]);
+  all.push(e);
+  el.hidden = !visible(e);
+  if (el.hidden) return;
   state.shown++;
+  sizeChunk(state.chunk, state.chunk.shown + 1);
+  if (e.page === state.lastPage) return;
+  state.lastPage = e.page;
+  state.head.hidden = false;
+}
+
+// Rows sit in chunks that `content-visibility` in panel.html keeps out of
+// style, layout and paint while off screen, so showing thousands of rows at
+// once costs a screenful. The rows stay in the DOM for Tab and find in page.
+const CHUNK_ROWS = 50;
+const ROW_HEIGHT = 24; // a closed one-line row; only sizes chunks that are off screen
+
+// Chrome keeps about 3,000px around the viewport rendered. When a filter widens,
+// the chunks in that band can regain hundreds of rows in a single frame, so the
+// growing ones beyond the next screen sit out that frame.
+const sittingOut = new Set();
+function sitOut(chunk, shown, top, view) {
+  if (shown <= chunk.shown) return;
+  if (top < view.bottom && top + shown * ROW_HEIGHT > view.top) return;
+  if (chunk.contains(document.activeElement)) return;
+  if (!sittingOut.size) requestAnimationFrame(() => setTimeout(() => {
+    for (const c of sittingOut) c.classList.remove('wait');
+    sittingOut.clear();
+  }));
+  sittingOut.add(chunk);
+  chunk.classList.add('wait');
+}
+
+function sizeChunk(chunk, shown) {
+  if (chunk.shown === shown) return;
+  chunk.shown = shown;
+  chunk.hidden = !shown;
+  chunk.style.containIntrinsicBlockSize = shown * ROW_HEIGHT + 'px';
+}
+
+function place(parent, e, prev) {
+  if (!prev || prev.page !== e.page) {
+    const head = pageHead(e);
+    state.heads.set(e, head);
+    state.head = head;
+    parent.append(head);
+    state.chunk = null;
+  }
+  if (!state.chunk || state.chunk.childElementCount >= CHUNK_ROWS) {
+    state.chunk = document.createElement('div');
+    state.chunk.className = 'chunk';
+    sizeChunk(state.chunk, 0);
+    parent.append(state.chunk);
+  }
+  const el = rowFor(e);
+  state.chunk.append(el);
+  return el;
+}
+
+function pageHead(e) {
+  const head = document.createElement('div');
+  head.className = 'page';
+  head.hidden = true;
+  const n = document.createElement('span');
+  n.textContent = 'Page ' + state.pageNo.get(e.page);
+  const path = document.createElement('span');
+  path.className = 'path';
+  path.textContent = pageLabel(e.page);
+  path.title = pageLabel(e.page) + ' · Network rows show the last inspected page observed by completion. The initiator may differ.';
+  head.append(n, path);
+  return head;
+}
+
+// Filtering only flips `hidden` on rows that change, so open rows, focus and
+// scroll position survive it. A page header shows when the first visible row
+// of its run is on another page than the visible row before it.
+function applyFilter() {
+  let head = null;
+  let chunk = null;
+  let inChunk = 0;
+  let top = 0; // estimated, from closed one-line rows
+  const view = { top: list.scrollTop - list.clientHeight, bottom: list.scrollTop + 2 * list.clientHeight };
+  const close = () => {
+    if (!chunk) return;
+    sitOut(chunk, inChunk, top, view);
+    sizeChunk(chunk, inChunk);
+    top += inChunk * ROW_HEIGHT;
+  };
+  state.shown = 0;
+  state.lastPage = null;
+  for (const e of state.list) {
+    const next = state.heads.get(e);
+    if (next) {
+      if (head) head.hidden = true;
+      head = next;
+    }
+    const el = state.rows.get(e);
+    if (el.parentNode !== chunk) {
+      close();
+      chunk = el.parentNode;
+      inChunk = 0;
+    }
+    const on = visible(e);
+    if (el.hidden === on) el.hidden = !on;
+    if (!on) continue;
+    state.shown++;
+    inChunk++;
+    if (head) head.hidden = e.page === state.lastPage;
+    head = null;
+    state.lastPage = e.page;
+  }
+  if (head) head.hidden = true;
+  close();
+}
+
+function refilter() {
+  applyFilter();
+  renderEmpty();
+  paint();
+  drawStrip();
 }
 
 let repaintQueued = false;
@@ -289,12 +436,17 @@ function queueRepaint() {
   repaintQueued = true;
   requestAnimationFrame(() => {
     repaintQueued = false;
-    repaintList(true);
+    rebuildList();
   });
 }
 
-// ponytail: one DOM row per event, no virtualization. A capture big enough to
-// hurt is a capture too big to audit by hand anyway - use the filter.
+// One DOM row per event, created once.
+function rowFor(e) {
+  let el = state.rows.get(e);
+  if (!el) state.rows.set(e, (el = row(e)));
+  return el;
+}
+
 function row(e) {
   const el = document.createElement('div');
   el.className = 'row grid';
@@ -425,29 +577,33 @@ function toggle(e, el, force) {
 }
 
 function renderEmpty() {
+  $('empty')?.remove();
   if (state.shown) return;
   const hint = emptyState.cloneNode(true);
   if (state.events.length) hint.replaceChildren(Object.assign(document.createElement('b'), { textContent: 'Nothing matches the current filters' }));
-  list.replaceChildren(hint);
+  list.prepend(hint);
 }
 
-function repaintList(keep) {
+// Needed only when row order changes: a late push on a page boundary, or another
+// session taking over `state.events`. Rows show times relative to the session
+// start, so a new session gets new rows, with the selected one open.
+let rowsOf = state.events;
+function rebuildList() {
+  if (rowsOf !== state.events) state.rows.clear();
+  rowsOf = state.events;
   const top = list.scrollTop;
-  const focused = [...state.rows].find(([, el]) => el === document.activeElement);
-  list.textContent = '';
-  state.shown = 0;
-  state.lastPage = null;
-  state.rows.clear();
-  state.list = [];
-  for (const e of [...state.events].sort((a, b) => a.ts - b.ts || a.seq - b.seq)) if (visible(e)) append(e);
-  if (state.selected && state.rows.has(state.selected)) toggle(state.selected, state.rows.get(state.selected), true);
-  renderEmpty();
-  paint();
-  drawStrip();
-  if (keep) {
-    list.scrollTop = top;
-    if (focused && state.rows.has(focused[0])) state.rows.get(focused[0]).focus({ preventScroll: true });
-  }
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  state.list = [...state.events].sort((a, b) => a.ts - b.ts || a.seq - b.seq);
+  state.heads.clear();
+  state.chunk = null;
+  const rows = document.createDocumentFragment();
+  state.list.forEach((e, i) => place(rows, e, state.list[i - 1]));
+  list.replaceChildren(rows);
+  const selected = state.rows.get(state.selected);
+  if (selected && !selected.classList.contains('open')) toggle(state.selected, selected, true);
+  refilter();
+  list.scrollTop = top;
+  if (focused?.isConnected) focused.focus({ preventScroll: true });
 }
 
 function setVendorVisible(vendor, chip, on) {
@@ -475,7 +631,8 @@ function paint() {
       setVendorVisible(v, c, !state.hidden.has(v));
       c.addEventListener('click', () => {
         setVendorVisible(v, c, state.hidden.has(v));
-        repaintList();
+        refilter();
+        paintDiff();
       });
       chips.appendChild(c);
     }
@@ -499,6 +656,7 @@ const CONSENT_TEXT = {
   unsigned: 'Sent while consent denied',
   ungated: 'Sent while denied, not gated',
 };
+const UNGATED = { meta: 'Meta Pixel', tiktok: 'TikTok Pixel' };
 const KIND = { email: 'email', phone: 'phone', ip: 'IP address', secret: 'secret', national_id: 'national ID', name: 'name', identifier: 'identifier', unparsed: 'an undecodable body' };
 const masked = new WeakMap();
 
@@ -507,16 +665,19 @@ function maskedHits(e) {
   return masked.get(e);
 }
 
+const partialDocuments = () => new Set([...state.clearedDocs, ...state.gapDocs]);
+
 let checkTimer = 0;
 let focusKey = '';
 function scheduleChecks() {
+  scheduleDiff();
   if (!checkTimer) checkTimer = setTimeout(runChecks, 400);
 }
 
 function runChecks() {
   checkTimer = 0;
   const ordered = [...state.events].sort((a, b) => a.ts - b.ts || a.seq - b.seq);
-  const c = liveChecks(state.events);
+  const c = liveChecks(state.events, partialDocuments());
   const flags = new Map();
   const put = (e, check, sev, text, why, ref) => {
     if (!e) return;
@@ -538,6 +699,13 @@ function runChecks() {
       `The effective region is unknown, so the captured defaults do not establish ${o.key} for this hit.`);
   }
   let consent = 0;
+  for (const o of c.early) {
+    const command = ordered[o.defaultSeq - 1];
+    if (!o.regionDependent) consent++;
+    put(ordered[o.seq - 1], 'consent', o.regionDependent ? 'note' : 'bad', 'Sent before consent default',
+      `Sent ${o.gap} ms before the page set its consent default, which denies ${o.key}${o.regionDependent ? ' in some regions; the effective region is unknown' : ''}. ` +
+      (UNGATED[o.vendor] ? `${UNGATED[o.vendor]} does not read Google Consent Mode.` : 'The default did not apply to this hit' + (o.gcs ? `, and its gcs is ${o.gcs}.` : '.')), command);
+  }
   for (const o of c.consent) {
     const e = ordered[o.seq - 1];
     if (o.kind === 'cookieless') {
@@ -547,7 +715,7 @@ function runChecks() {
     consent++;
     const why = {
       mismatch: `Sent while ${o.key} was denied, but its gcs ${o.gcs} claims consent was granted.`,
-      ungated: `${{ meta: "Meta Pixel", tiktok: "TikTok Pixel" }[o.vendor] || o.vendor} does not read Google Consent Mode, so this hit went out while ${o.key} was denied.`,
+      ungated: `${UNGATED[o.vendor] || o.vendor} does not read Google Consent Mode, so this hit went out while ${o.key} was denied.`,
     }[o.kind] || `Sent while ${o.key} was denied, ${o.gcs ? 'with an unrecognised gcs ' + o.gcs : 'without a consent signal'}.`;
     // An update outranks any default that follows it, and a global default a regional one.
     const set = ordered.slice(0, o.seq - 1).filter((x) => x.documentId === e.documentId && x.source === 'consent' && x.params?.[o.key] === 'denied');
@@ -568,21 +736,26 @@ function runChecks() {
     put(e, 'pii', 'warn', 'Masked in export: ' + first + (byPath.size > 1 ? ` and ${byPath.size - 1} more` : ''),
       `The export masks ${named}. Check whether the site should send it at all.`);
   }
+  runPlan(ordered, put);
   state.flags = flags;
   setCheck('dupe', c.dupes.length, 'warn');
   setCheck('consent', consent, 'bad');
   setCheck('pii', paths.size, 'warn');
   const key = state.focus ? state.events.filter(visible).map((e) => e.seq).join() : '';
-  if (state.focus && key !== focusKey) repaintList(true);
-  else for (const [e, el] of state.rows) paintFlags(e, el);
+  if (state.focus && key !== focusKey) refilter();
+  for (const [e, el] of state.rows) paintFlags(e, el);
   focusKey = key;
   drawStrip();
 }
 
 function setCheck(name, n, sev) {
   const btn = document.querySelector(`.check[data-check="${name}"]`);
-  const num = btn.querySelector('.num');
   btn.dataset.state = !state.events.length ? '' : n ? sev : 'ok';
+  rollCount(btn, n);
+}
+
+function rollCount(btn, n) {
+  const num = btn.querySelector('.num');
   if (num.dataset.n === String(n)) return;
   const first = num.dataset.n === undefined;
   num.dataset.n = String(n);
@@ -594,13 +767,118 @@ function setCheck(name, n, sev) {
   }
 }
 
-for (const btn of document.querySelectorAll('.check')) {
+for (const btn of document.querySelectorAll('#checks .check')) {
   btn.addEventListener('click', () => {
     state.focus = state.focus === btn.dataset.check ? null : btn.dataset.check;
-    for (const b of document.querySelectorAll('.check')) b.setAttribute('aria-pressed', String(b.dataset.check === state.focus));
-    repaintList();
+    for (const b of document.querySelectorAll('#checks .check')) b.setAttribute('aria-pressed', String(b.dataset.check === state.focus));
+    showDiff(false);
+    refilter();
   });
 }
+
+// --- tracking plan -----------------------------------------------------
+// The plan stays loaded across Clear, so the usual loop is: load it once, then
+// record one scenario after another.
+const plan = { file: '', rules: null, result: null, load: 0, painted: '' };
+const MAX_PLAN = 5 * 1024 * 1024;
+const planCheck = document.querySelector('.check[data-check="plan"]');
+
+function runPlan(ordered, put) {
+  if (!plan.rules) return;
+  plan.result = checkPlan(plan.rules, ordered);
+  const { findings } = plan.result;
+  for (const f of findings) put(ordered[f.seq - 1], 'plan', 'warn', findingText(f), findingReason(f, ordered[f.seq - 1]));
+  setCheck('plan', findings.length, 'warn');
+  // A green zero would claim a check that has not run on any hit yet.
+  if (!plan.result.held.length) planCheck.dataset.state = '';
+  paintPlan(ordered);
+}
+
+function paintPlan(ordered) {
+  const { coverage, seen, held, notes } = plan.result;
+  $('planSeen').textContent = `${seen} of ${coverage.length} planned events seen`;
+  if ($('planList').hidden) return;
+  const painted = JSON.stringify([state.startedAt, coverage, held, notes]);
+  if (painted === plan.painted) return;
+  plan.painted = painted;
+  const top = $('planList').scrollTop;
+  const focused = document.activeElement?.closest?.('#planList li')?.dataset.name;
+  const about = document.createElement('p');
+  about.textContent = [held.length ? `Checked: ${held.join(', ')}.` : 'No sender has sent a planned event yet, so nothing is checked.', ...notes].join(' ');
+  const ul = document.createElement('ul');
+  const rank = { unseen: 0, pushed: 1, seen: 2 };
+  for (const c of [...coverage].sort((a, b) => rank[a.status] - rank[b.status])) {
+    const li = document.createElement('li');
+    li.dataset.name = c.name;
+    const status = span('', STATUS_TEXT[c.status] + (c.problems ? `, ${c.problems} with problems` : ''));
+    if (c.first) {
+      const e = ordered[c.first - 1];
+      const go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'ghost';
+      go.textContent = 'Go to ' + (e.historical ? 'snapshot' : offset(e));
+      go.setAttribute('aria-label', `${go.textContent}, ${c.name}`);
+      go.addEventListener('click', () => reveal(e));
+      status.append(' ', go);
+    }
+    li.append(span('', c.name), status);
+    ul.append(li);
+  }
+  $('planList').replaceChildren(about, ul);
+  $('planList').scrollTop = top;
+  if (focused) [...ul.children].find((li) => li.dataset.name === focused)?.querySelector('button')?.focus({ preventScroll: true });
+}
+
+function showPlan(on) {
+  $('plan').hidden = !on;
+  planCheck.hidden = !on;
+  $('planLoad').hidden = on;
+}
+
+$('planLoad').addEventListener('click', () => $('planFile').click());
+$('planFile').addEventListener('change', async (ev) => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  const load = ++plan.load;
+  let rules;
+  let problem = '';
+  try {
+    if (file.size > MAX_PLAN) throw new Error('The file is over 5 MB');
+    rules = parsePlan(await file.text().catch(() => { throw new Error('The file could not be read'); }));
+  } catch (err) {
+    problem = err.message;
+  }
+  ev.target.value = ''; // picking the same file again must fire change
+  if (load !== plan.load) return;
+  fail('plan', problem && `Could not load ${file.name}: ${problem}`);
+  if (problem) return;
+  Object.assign(plan, { file: file.name, rules, painted: '' });
+  $('planName').textContent = file.name;
+  $('planName').title = file.name;
+  showPlan(true);
+  runChecks();
+  $('planToggle').focus();
+});
+$('planToggle').addEventListener('click', () => {
+  const open = $('planList').hidden;
+  $('planList').hidden = !open;
+  $('planToggle').setAttribute('aria-expanded', String(open));
+  if (open) runChecks();
+});
+$('planSave').addEventListener('click', () => save((s) => {
+  const ordered = [...state.events].sort((a, b) => a.ts - b.ts || a.seq - b.seq);
+  return planToMarkdown(s, checkPlan(plan.rules, ordered), plan.file);
+}, '-plan.md', 'text/markdown'));
+$('planClose').addEventListener('click', () => {
+  if (state.focus === 'plan') planCheck.click();
+  Object.assign(plan, { file: '', rules: null, result: null, painted: '' });
+  $('planList').replaceChildren();
+  $('planList').hidden = true;
+  $('planToggle').setAttribute('aria-expanded', 'false');
+  showPlan(false);
+  runChecks();
+  $('planLoad').focus();
+});
 
 // --- pulse strip -------------------------------------------------------
 const canvas = $('pulse');
@@ -630,7 +908,11 @@ function draw() {
     canvas.height = Math.round(h * dpr);
   }
   const css = getComputedStyle(document.documentElement);
-  const col = (name) => css.getPropertyValue(name).trim();
+  const colors = new Map();
+  const col = (name) => {
+    if (!colors.has(name)) colors.set(name, css.getPropertyValue(name).trim());
+    return colors.get(name);
+  };
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
@@ -754,20 +1036,22 @@ canvas.addEventListener('mousemove', (ev) => {
 });
 canvas.addEventListener('mouseleave', () => (tip.hidden = true));
 function reveal(e) {
-  let el = state.rows.get(e);
-  if (!el) {
+  showDiff(false);
+  const el = state.rows.get(e);
+  if (!el) return; // waiting for a queued rebuild
+  if (el.hidden) {
     state.filter = '';
     $('filter').value = '';
     state.focus = null;
-    for (const b of document.querySelectorAll('.check')) b.setAttribute('aria-pressed', 'false');
+    for (const b of document.querySelectorAll('#checks .check')) b.setAttribute('aria-pressed', 'false');
     state.hidden.delete(e.vendor);
     $('chips').dataset.keys = '';
-    repaintList();
-    el = state.rows.get(e);
+    refilter();
+    paintDiff();
   }
-  if (!el) return;
   toggle(e, el, true);
-  el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  // Centring a row taller than the list would hide its first line.
+  el.scrollIntoView({ block: el.offsetHeight > list.clientHeight - 60 ? 'start' : 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   el.focus({ preventScroll: true });
 }
 
@@ -786,6 +1070,7 @@ function session() {
     userAgent: state.userAgent,
     events: state.events,
     capture: { allRequests: state.allRequests, dropped: state.dropped },
+    partialDocuments: partialDocuments(),
   });
 }
 
@@ -794,10 +1079,14 @@ function session() {
 // redact everything twice.
 function save(serialize, ext, mime) {
   const s = session();
-  const url = URL.createObjectURL(new Blob([serialize(s)], { type: mime }));
+  download(serialize(s), fileBase(s) + ext, mime);
+}
+
+function download(text, name, mime) {
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
   const a = document.createElement('a');
   a.href = url;
-  a.download = fileBase(s) + ext;
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
@@ -833,7 +1122,10 @@ $('copy').addEventListener('click', async () => {
 $('rec').addEventListener('click', () => {
   state.recording = !state.recording;
   if (state.recording) drain();
-  else stopTap();
+  else {
+    if (state.documentId) state.gapDocs.add(state.documentId);
+    stopTap();
+  }
   $('rec').className = state.recording ? 'on' : 'off';
   $('rec').setAttribute('aria-pressed', String(state.recording));
   $('recLabel').textContent = state.recording ? 'Recording' : 'Paused';
@@ -862,21 +1154,66 @@ pop.addEventListener('click', (ev) => ev.stopPropagation());
 document.addEventListener('click', () => closePop(false));
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closePop(true); });
 
-$('clear').addEventListener('click', () => {
-  state.events = [];
-  state.seq = 0;
-  state.dropped = 0;
+// Clear keeps the session it removed for UNDO_MS, in memory only. Undo puts it
+// back under whatever was captured since, as if Clear had not been clicked:
+// `late` holds captures that Clear left out because they started before it.
+const UNDO_MS = 60000;
+
+function dropUndo() {
+  clearTimeout(state.undo?.timer);
+  state.undo = null;
+  if ($('undoBar').contains(document.activeElement)) $('clear').focus();
+  $('undoText').textContent = '';
+  $('undoBar').hidden = true;
+}
+
+function resetView() {
   state.flags = new Map();
-  state.pageNo = new Map();
-  state.selected = null;
-  fail('buffer', '');
-  state.startedAt = Date.now();
-  state.clearedAt = state.startedAt;
+  fail('buffer', state.dropped > 0 ? state.dropped + ' dataLayer pushes dropped: the tap buffer was full' : '');
   elapsed();
   $('chips').dataset.keys = '';
   $('chips').textContent = '';
   runChecks();
-  repaintList();
+  rebuildList();
+  refreshDiff();
+}
+
+$('clear').addEventListener('click', (ev) => {
+  if (ev.detail > 1) return; // the second half of a double-click must not replace the undo copy
+  if (state.events.length) {
+    dropUndo();
+    const { events, seq, dropped, pageNo, selected, startedAt, clearedAt, clearedDocs } = state;
+    state.undo = { events, seq, dropped, pageNo, selected, startedAt, clearedAt, clearedDocs, late: [], timer: setTimeout(dropUndo, UNDO_MS) };
+    $('undoBar').hidden = false;
+    $('undoText').textContent = `Cleared ${events.length} ${events.length === 1 ? 'event' : 'events'}`;
+  }
+  state.events = [];
+  state.seq = 0;
+  state.dropped = 0;
+  state.pageNo = new Map();
+  state.selected = null;
+  state.startedAt = Date.now();
+  state.clearedAt = state.startedAt;
+  state.clearedDocs = new Set(state.clearedDocs);
+  if (state.documentId) state.clearedDocs.add(state.documentId);
+  resetView();
+});
+
+$('undo').addEventListener('click', () => {
+  const { late, timer, ...before } = state.undo;
+  const since = state.events;
+  const { dropped, selected } = state;
+  dropUndo();
+  Object.assign(state, before);
+  state.dropped += dropped;
+  state.selected = selected || before.selected;
+  for (const e of since) {
+    e.seq = ++state.seq;
+    state.events.push(e);
+    if (!state.pageNo.has(e.page)) state.pageNo.set(e.page, state.pageNo.size + 1);
+  }
+  for (const replay of late) replay();
+  resetView();
 });
 
 $('chips').addEventListener('wheel', (ev) => {
@@ -888,7 +1225,238 @@ $('chips').addEventListener('wheel', (ev) => {
 
 $('filter').addEventListener('input', (ev) => {
   state.filter = ev.target.value.trim().toLowerCase();
-  repaintList();
+  refilter();
+  paintDiff();
+});
+
+// --- comparison --------------------------------------------------------
+// A baseline stays loaded across Clear, so the usual loop is: load, Clear,
+// repeat the flow, watch Missing count down.
+const diff = { file: '', result: null, live: [], focus: null, open: new Set(), timer: 0, cost: 0, painted: '', load: 0 };
+const MAX_BASELINE = 64 * 1024 * 1024;
+const DIFF_SEV = { missing: 'bad', changed: 'warn' };
+
+$('compare').addEventListener('click', () => $('baseline').click());
+$('baseline').addEventListener('change', async (ev) => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  const load = ++diff.load;
+  let baseline;
+  let problem = '';
+  try {
+    if (file.size > MAX_BASELINE) throw new Error('The file is over 64 MB');
+    const text = await file.text().catch(() => { throw new Error('The file could not be read'); });
+    baseline = parseSession(text);
+  } catch (err) {
+    problem = err.message;
+  }
+  ev.target.value = ''; // picking the same file again must fire change
+  if (load !== diff.load) return;
+  fail('baseline', problem && `Could not load ${file.name}: ${problem}. ${state.baseline ? 'The previous baseline is still loaded' : 'Nothing was compared'}`);
+  if (problem) return;
+  state.baseline = baseline;
+  diff.file = file.name;
+  diff.focus = null;
+  for (const b of $('diffCounts').children) b.setAttribute('aria-pressed', 'false');
+  diff.open.clear();
+  $('diff').hidden = false;
+  const { header, events } = baseline;
+  $('diffName').replaceChildren('Baseline ', Object.assign(document.createElement('b'), { textContent: file.name }));
+  $('diffName').title = [file.name, header.notes, pageLabel(header.page), new Date(header.startedAt).toLocaleString(), events.length + ' events'].filter(Boolean).join('\n');
+  refreshDiff();
+  showDiff(true);
+});
+
+// The current side is the export itself, read back the way the baseline was.
+function buildDiff() {
+  const live = [...state.events].sort((a, b) => a.ts - b.ts || a.seq - b.seq);
+  return { live, result: compareSessions(state.baseline, parseSession(toJsonl(session()))) };
+}
+
+// Redacting a long session takes time, so the pause between passes grows with it.
+function scheduleDiff() {
+  if (state.baseline && !diff.timer) diff.timer = setTimeout(refreshDiff, Math.max(400, diff.cost * 10));
+}
+
+function refreshDiff() {
+  clearTimeout(diff.timer);
+  diff.timer = 0;
+  if (!state.baseline) return;
+  const t = performance.now();
+  Object.assign(diff, buildDiff());
+  diff.cost = performance.now() - t;
+  const { counts, notes } = diff.result;
+  for (const btn of $('diffCounts').children) {
+    const n = counts[btn.dataset.diff];
+    btn.dataset.state = state.events.length && n ? DIFF_SEV[btn.dataset.diff] || '' : '';
+    rollCount(btn, n);
+  }
+  $('diffNotes').replaceChildren(...notes.map((n) => Object.assign(document.createElement('p'), { textContent: n })));
+  paintDiff();
+}
+
+function showDiff(on) {
+  on = on && !!state.baseline;
+  $('viewEvents').setAttribute('aria-pressed', String(!on));
+  $('viewDiff').setAttribute('aria-pressed', String(on));
+  $('list').hidden = on;
+  $('diffList').hidden = !on;
+  $('diffNotes').hidden = !on || !diff.result.notes.length;
+  $('headCheck').textContent = on ? 'Difference' : 'Check';
+  if (on) paintDiff();
+}
+
+const captured = (r) => r.cur && diff.live[r.cur.seq - 1];
+const diffKey = (r) => (r.base ? 'b' + r.base.seq : 'c' + captured(r)?.seq);
+const diffVisible = (r) => (diff.focus ? r.status === diff.focus : r.status !== 'same') &&
+  !state.hidden.has((r.cur || r.base).vendor) && [r.base, r.cur].some((e) => e && matches(e));
+
+function paintDiff() {
+  const box = $('diffList');
+  if (box.hidden || !diff.result) return;
+  $('diffNotes').hidden = !diff.result.notes.length;
+  const rows = state.events.length ? diff.result.rows.filter(diffVisible) : [];
+  // Rebuilding would drop a text selection, so skip a pass that changes nothing.
+  const painted = JSON.stringify([state.events.length > 0, diff.focus, state.startedAt, state.baseline.header, rows]);
+  if (painted === diff.painted) return;
+  diff.painted = painted;
+  const top = box.scrollTop;
+  const focused = document.activeElement?.closest?.('#diffList .row')?.dataset.key;
+  if (rows.length) box.replaceChildren(...rows.map(diffRow));
+  else {
+    const hint = document.createElement('div');
+    hint.className = 'hint';
+    const { counts } = diff.result;
+    const none = !counts.missing && !counts.added && !counts.changed;
+    const [title, text] = !state.events.length ? ['Repeat the flow on the page', `The baseline has ${diff.result.totals.base} events to compare. Differences appear here as this session is recorded.`]
+      : none && !diff.focus ? ['No differences', `All ${counts.same} events match the baseline.`]
+        : ['Nothing matches the current filters', ''];
+    hint.append(Object.assign(document.createElement('b'), { textContent: title }), Object.assign(document.createElement('p'), { textContent: text }));
+    box.replaceChildren(hint);
+  }
+  box.scrollTop = top;
+  if (focused) [...box.children].find((el) => el.dataset.key === focused)?.focus({ preventScroll: true });
+}
+
+const diffOffset = (e, header) => (e.historical ? 'before' : '+' + (Math.max(0, e.ts - header.startedAt) / 1000).toFixed(1) + 's');
+
+function diffRow(r) {
+  const e = r.cur || r.base;
+  const el = document.createElement('div');
+  el.className = 'row grid';
+  el.dataset.key = diffKey(r);
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
+  // A missing event has no time in this session; its baseline time is in the detail.
+  const t = span('t', r.cur ? diffOffset(r.cur, diff.result.current) : '-');
+  const v = span('v', e.vendor);
+  v.dataset.vendor = e.vendor;
+  const sw = document.createElement('i');
+  sw.style.setProperty('--ink', `var(--v-${e.vendor}, var(--v-generic))`);
+  v.prepend(sw);
+  const text = r.changes.length
+    ? r.changes.map((c) => `${c.path}: ${showValue(c.from)} → ${showValue(c.to)}`).join(', ')
+    : preview(e) ?? '';
+  const c = span('c', { missing: 'Missing', added: 'Added', same: 'Unchanged', changed: '' }[r.status] || summarise(r.changes));
+  c.title = c.textContent;
+  c.dataset.sev = DIFF_SEV[r.status] || 'note';
+  if (DIFF_SEV[r.status]) {
+    el.classList.add('hit');
+    el.style.setProperty('--flag-tint', r.status === 'missing' ? 'var(--bad-tint)' : 'var(--warn-tint)');
+  }
+  el.append(t, v, span('e', e.event), span('p', text), c);
+  const key = diffKey(r);
+  const set = (open) => {
+    el.classList.toggle('open', open);
+    el.setAttribute('aria-expanded', String(open));
+    el.querySelector('.detail')?.remove();
+    if (open) el.append(diffDetail(r));
+    open ? diff.open.add(key) : diff.open.delete(key);
+  };
+  set(diff.open.has(key));
+  el.addEventListener('click', () => set(!el.classList.contains('open')));
+  el.addEventListener('keydown', (ev) => {
+    if (ev.target !== el || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+    ev.preventDefault();
+    set(!el.classList.contains('open'));
+  });
+  return el;
+}
+
+function diffDetail(r) {
+  const { baseline, current } = diff.result;
+  const box = document.createElement('div');
+  box.className = 'detail';
+  box.addEventListener('click', (ev) => ev.stopPropagation());
+  const payload = document.createElement('div');
+  payload.className = 'payload';
+  if (r.changes.length) {
+    const wrap = document.createElement('div');
+    wrap.className = 'changes';
+    const t = document.createElement('table');
+    const head = t.createTHead().insertRow();
+    for (const h of ['Parameter', 'Baseline', 'This session']) head.append(Object.assign(document.createElement('th'), { textContent: h, scope: 'col' }));
+    const body = t.createTBody();
+    for (const c of r.changes) {
+      const tr = body.insertRow();
+      tr.insertCell().textContent = c.path;
+      for (const [value, absent] of [[c.from, c.kind === 'added'], [c.to, c.kind === 'missing']]) {
+        const td = tr.insertCell();
+        td.textContent = absent ? 'not set' : showValue(value);
+        if (absent) td.className = 'none';
+      }
+    }
+    wrap.append(t);
+    payload.append(wrap);
+  } else {
+    const e = r.cur || r.base;
+    payload.append(Object.assign(document.createElement('pre'), { textContent: JSON.stringify({ source: e.source, event: e.event, url: e.url, page: e.page, params: e.params }, null, 2) }));
+  }
+  const side = document.createElement('div');
+  side.className = 'side';
+  const was = r.base && `event ${r.base.seq} (${diffOffset(r.base, baseline)})`;
+  const now = r.cur && `event ${r.cur.seq} (${diffOffset(r.cur, current)})`;
+  const why = document.createElement('p');
+  why.className = 'why';
+  why.textContent = r.status === 'missing' ? `Baseline ${was} has no counterpart in this session.`
+    : r.status === 'added' ? `This session's ${now} has no counterpart in the baseline.`
+      : `Baseline ${was} is paired with this session's ${now}.`;
+  why.textContent += ' Values are shown as exported, with masking.';
+  side.append(why);
+  if (captured(r)) {
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.className = 'ghost';
+    go.textContent = 'Show in Events';
+    go.addEventListener('click', () => reveal(captured(r)));
+    side.append(go);
+  }
+  box.append(payload, side);
+  return box;
+}
+
+for (const btn of $('diffCounts').children) {
+  btn.addEventListener('click', () => {
+    diff.focus = diff.focus === btn.dataset.diff ? null : btn.dataset.diff;
+    for (const b of $('diffCounts').children) b.setAttribute('aria-pressed', String(b.dataset.diff === diff.focus));
+    showDiff(true);
+  });
+}
+$('viewEvents').addEventListener('click', () => showDiff(false));
+$('viewDiff').addEventListener('click', () => showDiff(true));
+$('diffSave').addEventListener('click', () => {
+  refreshDiff();
+  download(compareToMarkdown(diff.result, diff.file), compareFileBase(diff.result) + '.md', 'text/markdown');
+});
+$('diffClose').addEventListener('click', () => {
+  clearTimeout(diff.timer);
+  Object.assign(diff, { file: '', result: null, live: [], focus: null, open: new Set(), timer: 0, cost: 0, painted: '' });
+  state.baseline = null;
+  $('diff').hidden = true;
+  $('diffList').replaceChildren();
+  fail('baseline', '');
+  showDiff(false);
+  $('compare').focus();
 });
 
 // --- boot --------------------------------------------------------------

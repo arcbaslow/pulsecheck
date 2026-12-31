@@ -59,6 +59,10 @@ export function looksLikePhone(v) {
   return d.length === 11 && /^[78]/.test(d); // bare KZ/RU mobile
 }
 
+// A saved session is redacted again when it is loaded as a baseline. These are
+// the two masks above; masking them once more would lose the shape they keep.
+const MASKED = /^(?:[^\s@]\*{3}@\*{3}\.[\w-]+|\+?\d\*{7,12}\d{2})$/;
+
 const maskName = (s) => (s.length > 1 ? s[0] + '*'.repeat(s.length - 1) : '*');
 
 // Captured request bodies are JSON blobs, so PII hides inside a longer string
@@ -225,7 +229,7 @@ function redactValue(rawKey, value, path, hits, urlDepth = 0, context = {}) {
   }
   const name = NAME_KEY.test(key) && !PRODUCT_NAME_PATH.test(path);
   if (identifierKey(key) || PII_KEY.test(rawKey.replace(/^upn?\./i, 'user.')) || META_WIRE_KEY.test(key) || (context.vendor === 'meta' && META_PARSED_KEY.test(key)) || name || NATIONAL_ID_KEY.test(key)) {
-    if (!s) return value;
+    if (!s || MASKED.test(s)) return value;
     hits.push({ path, kind: NATIONAL_ID_KEY.test(key) ? 'national_id' : name ? 'name' : 'identifier' });
     return HAS_EMAIL.test(s) ? maskEmail(s) : looksLikePhone(s) ? maskPhone(s) : maskName(s);
   }

@@ -19,6 +19,8 @@ function setup(realClock) {
   // The real tap timestamps pushes in its own frame. A synthetic 1970
   // panel start makes the timeline draw half a million hourly ticks per frame.
   if (!realClock) Date.now = () => fixture.now;
+  const setTimer = window.setTimeout;
+  window.setTimeout = (fn, ms, ...rest) => (ms === 60000 ? (fixture.expire = fn, 0) : setTimer(fn, ms, ...rest));
   window.setInterval = (fn, ms) => { if (ms === 500) fixture.poll = fn; };
   window.chrome ??= {};
   chrome.devtools = {
@@ -128,6 +130,99 @@ async function scenario() {
 
 }
 
+async function undoClear() {
+  const $ = id => document.getElementById(id);
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const hit = (start, name) => fixture.finish({
+    startedDateTime: new Date(start).toISOString(),
+    request: { method: 'GET', url: fixture.url.replace('purchase', name).replace('ORDER', name) },
+  });
+  let startedAt = 12400;
+  const push = (ts, msg, historical = false) => {
+    fixture.poll();
+    fixture.reply(JSON.stringify({ items: [{ ts, msg, historical, layer: 'dataLayer' }], startedAt, documentId: fixture.documentId, page: 'https://example.test/' }));
+  };
+  const denied = ['consent', 'default', { analytics_storage: 'denied' }];
+  const num = () => document.querySelector('.check[data-check="consent"] .num').textContent;
+  const settle = () => new Promise(resolve => setTimeout(resolve, 500));
+  const read = async () => {
+    $('jsonl').click();
+    return (await fixture.blob.text()).trim().split('\n').map(line => JSON.parse(line));
+  };
+  const names = rows => rows.slice(1).map(e => e.event).join();
+
+  $('clear').click();
+  check($('undoBar').hidden, 'nothing to undo in an empty session');
+  fixture.now = 13000;
+  fixture.documentId = 'fresh';
+  fixture.names = ['page_view', 'early'].map(n => fixture.url.replace('purchase', n).replace('ORDER', n));
+  hit(12500, 'page_view');
+  push(12549, denied);
+  await settle();
+  check(num() === '1', 'early hit counted: ' + num());
+  const row = document.querySelector('#list .row.hit');
+  check(row.querySelector('.c').textContent === 'Sent before consent default', 'early flag');
+  row.click();
+  check(row.querySelector('.why').textContent.includes('49 ms before'), 'early reason');
+  check(row.querySelector('.refs button').textContent.startsWith('Go to consent at'), 'early link');
+  const before = await read();
+  check(before[1].beforeConsentDefault.gap === 49, 'early JSONL');
+
+  fixture.now = 14000;
+  $('clear').click();
+  check(!$('undoBar').hidden && $('undoText').textContent === 'Cleared 2 events', 'undo offered');
+  check(!document.querySelector('#list .row') && num() === '0', 'cleared');
+  $('clear').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+  $('clear').click();
+  check(!$('undoBar').hidden, 'clearing an empty session keeps the undo');
+  hit(13900, 'late'); // started before Clear, finished after it
+  fixture.now = 15000;
+  hit(14600, 'after');
+  push(14700, denied); // the site repeats its default; the first one was cleared
+  await settle();
+  check(names(await read()) === 'after,consent_default', 'new session only');
+  check(num() === '0', 'a cleared default is not a missing one');
+  $('undo').focus();
+  $('undo').click();
+  check($('undoBar').hidden && document.activeElement === $('clear'), 'undo bar closes and focus stays');
+  const rows = await read();
+  check(names(rows) === 'page_view,consent_default,late,after,consent_default', 'merged: ' + names(rows));
+  check(rows[0].startedAt === before[0].startedAt, 'clock restored');
+  check(rows.slice(1).every((e, i) => e.seq === i + 1), 'renumbered');
+  await settle();
+  check(document.querySelectorAll('#list .row').length === 5 && $('count').textContent === '5 events', 'rows restored');
+  check(document.querySelector('#list .row.open .e').textContent === 'page_view', 'open row restored');
+
+  // Clear, then reload: the new page's snapshot is kept, the old page's is not,
+  // and Undo brings both back together with a redirected Metrica hit.
+  const watch = (start, path, redirectURL = '') => fixture.finish({
+    startedDateTime: new Date(start).toISOString(),
+    request: { method: 'GET', url: 'https://mc.yandex.ru/watch/' + path }, response: { status: 200, redirectURL },
+  });
+  fixture.now = 16000;
+  $('clear').click();
+  push(16010, { event: 'old_page' }, true);
+  watch(15990, '9?a=1', '/watch/9/1?a=1');
+  watch(16005, '9/1?a=1');
+  startedAt = 16100;
+  fixture.documentId = 'reloaded';
+  push(16200, { event: 'new_page' }, true);
+  hit(16250, 'early');
+  push(16300, denied);
+  check(names(await read()) === 'new_page,early,consent_default', 'after reload: ' + names(await read()));
+  await settle();
+  check(num() === '1', 'early hit on a page loaded after Clear: ' + num());
+  $('undo').click();
+  watch(16400, '9/1?a=1');
+  const all = await read();
+  check(all.length === 12 && all.some(e => e.event === 'old_page') && all.some(e => e.event === 'new_page'), 'undo after reload: ' + names(all));
+  check(all.filter(e => e.vendor === 'metrica').length === 2, 'replay leaves no stale redirect');
+
+  $('clear').click();
+  fixture.expire();
+  check($('undoBar').hidden && names(await read()) === '', 'undo expires');
+}
+
 async function documents() {
   const check = (ok, message) => { if (!ok) throw new Error(message); };
   const frame = document.createElement('iframe');
@@ -200,6 +295,64 @@ async function documents() {
   check((await read()).at(-1).consent?.analytics_storage === 'granted', 'SPA update');
 }
 
+async function planFlow() {
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const $ = id => document.getElementById(id);
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const issues = document.querySelector('.check[data-check="plan"]');
+  const count = () => issues.querySelector('.num').textContent;
+  const load = async (name, text) => {
+    const files = new DataTransfer();
+    files.items.add(new File([text], name));
+    $('planFile').files = files.files;
+    $('planFile').dispatchEvent(new Event('change'));
+    await wait(50);
+  };
+  const hit = (start, query) => fixture.finish({
+    startedDateTime: new Date(start).toISOString(),
+    request: { method: 'GET', url: 'https://www.google-analytics.com/g/collect?v=2&tid=G-TEST&' + query },
+  });
+  check(issues.hidden && $('plan').hidden && !$('planLoad').hidden, 'nothing shown before a plan is loaded');
+  await load('bad.json', '{"events":');
+  check($('err').textContent.includes('Could not load bad.json') && $('plan').hidden, 'bad file is refused');
+
+  await load('plan.json', JSON.stringify({ events: {
+    add_to_cart: { properties: { value: { type: 'number' } } }, purchase: { properties: { value: { type: 'number' } } }, refund: {},
+  } }));
+  check(!$('err').textContent && !$('plan').hidden && !issues.hidden && $('planLoad').hidden, 'plan loaded');
+  check(!issues.dataset.state, 'no green zero before a planned event');
+  hit(12100, 'en=page_view');
+  hit(12200, 'en=add_to_cart&epn.value=5');
+  hit(12300, 'en=purchase&ep.value=jane%40example.com');
+  hit(12400, 'en=Refund');
+  await wait(500);
+  check(count() === '2' && issues.dataset.state === 'warn', 'live count ' + count());
+  check($('planSeen').textContent === '2 of 3 planned events seen', $('planSeen').textContent);
+  check([...document.querySelectorAll('#list .row .c')].some(c => c.title.split('\n').includes('value is text, not a number')), 'row finding');
+  issues.click();
+  check(document.querySelectorAll('#list .row:not([hidden])').length === 2, 'focus shows findings only');
+  $('planToggle').click();
+  const items = [...document.querySelectorAll('#planList li')].map(li => li.dataset.name);
+  check(items.join() === 'refund,add_to_cart,purchase', 'unseen first: ' + items);
+  document.querySelector('#planList li[data-name="add_to_cart"] button').click();
+  check(document.querySelector('#list .row.open .e').textContent === 'add_to_cart', 'go to a hidden row');
+  check($('planList').scrollWidth <= $('planList').clientWidth && document.body.scrollWidth <= innerWidth, 'no sideways scroll');
+  $('planSave').click();
+  const md = await fixture.blob.text();
+  check(md.includes('Planned events seen: **2 of 3**') && md.includes('Plan name') === false && md.includes('"refund"'), 'export');
+  check(!md.includes('jane@example.com'), 'export is redacted');
+
+  fixture.now = 13000;
+  $('clear').click();
+  check($('planSeen').textContent === '0 of 3 planned events seen' && count() === '0', 'Clear keeps the plan');
+  hit(13100, 'en=add_to_cart');
+  await wait(500);
+  issues.click();
+  $('planClose').click();
+  check($('plan').hidden && issues.hidden && !document.querySelector('#list .row.hit'), 'Remove drops the findings');
+  check(document.querySelectorAll('#list .row:not([hidden])').length === 1, 'Remove drops the focus');
+}
+
 async function layout() {
   const check = (ok, message) => { if (!ok) throw new Error(message); };
   const narrow = location.hash === '#narrow';
@@ -234,7 +387,218 @@ async function layout() {
   fits('long path open');
 }
 
+async function comparison() {
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const $ = id => document.getElementById(id);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 600));
+  const hit = (ts, en, extra = '') => fixture.finish({
+    startedDateTime: new Date(ts).toISOString(),
+    request: { method: 'GET', url: 'https://www.google-analytics.com/g/collect?v=2&tid=G-TEST&en=' + en + extra },
+  });
+  const load = async (text, name) => {
+    const files = new DataTransfer();
+    files.items.add(new File([text], name));
+    $('baseline').files = files.files;
+    $('baseline').dispatchEvent(new Event('change'));
+    await settle();
+  };
+  const rows = () => [...document.querySelectorAll('#diffList .row')].map(r => r.querySelector('.e').textContent + ': ' + r.querySelector('.c').textContent).join('; ');
+  const n = kind => document.querySelector('[data-diff="' + kind + '"] .num').textContent;
+
+  hit(12100, 'page_view');
+  hit(12200, 'add_to_cart');
+  hit(12300, 'purchase', '&epn.value=129&ep.email=jane%40example.com');
+  $('jsonl').click();
+  const saved = await fixture.blob.text();
+  fixture.now = 20000;
+  $('clear').click();
+
+  await load(saved.replace('"schema":1', '"schema":9'), 'future.jsonl');
+  check($('err').textContent.includes('Schema version 9 is not supported') && $('diff').hidden, 'unsupported schema: ' + $('err').textContent);
+  await load(saved, 'before.jsonl');
+  check(!$('err').textContent && !$('diff').hidden && $('list').hidden, 'baseline loads and clears the error');
+  check($('diffList').textContent.includes('Repeat the flow'), 'empty session hint');
+
+  hit(20100, 'page_view');
+  hit(20200, 'purchase', '&epn.value=99&ep.email=jane%40example.com');
+  hit(20300, 'refund');
+  await settle();
+  check(rows() === 'add_to_cart: Missing; purchase: value changed; refund: Added', 'live rows: ' + rows());
+  check(['missing', 'added', 'changed', 'same'].map(n).join() === '1,1,1,1', 'counts');
+  await load('{"type":"session"', 'broken.jsonl');
+  check($('err').textContent.includes('Line 1 is not valid JSON') && rows().startsWith('add_to_cart'), 'a bad file keeps the previous baseline');
+
+  const changed = [...document.querySelectorAll('#diffList .row')][1];
+  changed.click();
+  check(changed.querySelector('td:nth-child(2)').textContent === '129' && changed.querySelector('td:nth-child(3)').textContent === '99', 'parameter table');
+  hit(20400, 'refund');
+  await settle();
+  check(document.querySelectorAll('#diffList .row.open').length === 1, 'an open row survives a live update');
+  check($('diffList').scrollWidth <= $('diffList').clientWidth, 'no sideways scroll');
+  document.querySelector('[data-diff="same"]').click();
+  check(rows() === 'page_view: Unchanged', 'unchanged filter');
+  document.querySelector('[data-diff="same"]').click();
+
+  $('diffSave').click();
+  const md = await fixture.blob.text();
+  check(md.includes('changed `value`: `129` to `99`') && md.includes('before.jsonl') && !md.includes('jane'), 'comparison export');
+  [...document.querySelectorAll('#diffList .ghost')].find(b => b.textContent === 'Show in Events').click();
+  check($('diffList').hidden && document.querySelector('#list .row.open .e').textContent === 'purchase', 'link to the captured event');
+  $('diffClose').click();
+  check($('diff').hidden && document.querySelectorAll('#list .row').length === 4, 'removing the baseline keeps the recording');
+}
+
+async function filtering() {
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const frame = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
+  const list = document.getElementById('list');
+  const push = (...items) => {
+    fixture.poll();
+    fixture.reply(JSON.stringify({ items: items.map(([ts, event, page]) =>
+      ({ ts, msg: { event }, layer: 'dataLayer', page: 'https://example.test/' + page })) }));
+  };
+  const type = value => {
+    const input = document.getElementById('filter');
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+  };
+  const shown = selector => [...list.querySelectorAll(selector)].filter(el => el.checkVisibility());
+  const events = () => shown('.row').map(r => r.querySelector('.e').textContent).join();
+  const pages = () => shown('.page').map(p => p.textContent).join();
+  const count = () => document.getElementById('count').textContent;
+
+  push([12100, 'alpha_1', 'a'], [12200, 'beta_1', 'b'], [12300, 'alpha_2', 'a']);
+  check(pages() === 'Page 1example.test/a,Page 2example.test/b,Page 1example.test/a', 'page runs ' + pages());
+  const [first, , third] = shown('.row');
+  first.click();
+  third.click();
+  type('alpha');
+  check(events() === 'alpha_1,alpha_2' && count() === '2 of 3 events', 'filtered rows ' + events());
+  check(pages() === 'Page 1example.test/a', 'runs of one page join when the page between is filtered out: ' + pages());
+  check(shown('.row')[0] === first && shown('.row.open .detail').length === 2, 'filtering keeps rows and their open state');
+
+  push([12400, 'beta_2', 'b'], [12500, 'alpha_3', 'b']);
+  check(events() === 'alpha_1,alpha_2,alpha_3' && count() === '3 of 5 events', 'live capture under a filter ' + events());
+  check(pages() === 'Page 1example.test/a,Page 2example.test/b', 'live page header ' + pages());
+  push([12450, 'alpha_late', 'b']);
+  check(events() === 'alpha_1,alpha_2,alpha_late,alpha_3', 'late push ' + events());
+  push([12150, 'alpha_edge', 'b']); // on a page boundary: rebuilds the list on the next frame
+  third.focus();
+  await frame();
+  await frame();
+  check(events() === 'alpha_1,alpha_edge,alpha_2,alpha_late,alpha_3', 'boundary push ' + events());
+  check(document.activeElement === third && third.classList.contains('open'), 'rebuild keeps focus and the open row');
+
+  type('beta_0'); // the first row of the session arrives late, then a new page run starts
+  push([12050, 'beta_0', 'a'], [12550, 'beta_0', 'c']);
+  check(events() === 'beta_0,beta_0' && pages() === 'Page 1example.test/a,Page 3example.test/c', 'late first row ' + events() + pages());
+
+  type('nothing');
+  check(!shown('.row').length && !shown('.page').length && list.textContent.includes('Nothing matches'), 'empty result');
+  push([12600, 'beta_3', 'c']);
+  check(list.querySelectorAll('#empty').length === 1, 'one empty hint');
+  type('');
+  check(events() === 'beta_0,alpha_1,alpha_edge,beta_1,alpha_2,beta_2,alpha_late,alpha_3,beta_0,beta_3' && count() === '10 events', 'cleared ' + events());
+  check(!list.querySelector('#empty'), 'hint removed');
+
+  push(...Array.from({ length: 400 }, (_, i) => [13000 + i, i % 8 ? 'gamma' : 'delta', 'c']));
+  const target = [...list.querySelectorAll('.row')].at(-150);
+  target.focus();
+  target.scrollIntoView({ block: 'center' });
+  await frame();
+  await frame();
+  const before = list.scrollTop;
+  for (const value of ['gamma', '']) {
+    type(value);
+    await frame();
+    await frame();
+    check(before > 1000 && Math.abs(list.scrollTop - before) < 2, 'scroll position ' + before + ' to ' + list.scrollTop);
+  }
+  check(document.activeElement === target, 'focus survives');
+  type('delta');
+  type('');
+  check(list.querySelector('.chunk.wait'), 'growing chunks off screen sit out a frame');
+  await frame();
+  await frame();
+  check(!list.querySelector('.chunk.wait'), 'and come back');
+
+  document.getElementById('clear').click();
+  check(!list.querySelector('.row, .page, .chunk') && list.querySelector('#empty'), 'Clear empties the list');
+}
+
+// Compare, the plan check, filters and Undo share the row map, the live checks
+// and the list, so this walks through them in one session.
+async function together() {
+  const check = (ok, message) => { if (!ok) throw new Error(message); };
+  const $ = id => document.getElementById(id);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 600));
+  const hit = (ts, en, extra = '') => fixture.finish({
+    startedDateTime: new Date(ts).toISOString(),
+    request: { method: 'GET', url: 'https://www.google-analytics.com/g/collect?v=2&tid=G-TEST&en=' + en + extra },
+  });
+  const load = async (input, name, text) => {
+    const files = new DataTransfer();
+    files.items.add(new File([text], name));
+    $(input).files = files.files;
+    $(input).dispatchEvent(new Event('change'));
+    await settle();
+  };
+  const type = value => { $('filter').value = value; $('filter').dispatchEvent(new Event('input')); };
+  const issues = document.querySelector('.check[data-check="plan"]');
+  const n = kind => document.querySelector('[data-diff="' + kind + '"] .num').textContent;
+  const shown = box => [...$(box).querySelectorAll('.row')].filter(r => r.checkVisibility()).map(r => r.querySelector('.e').textContent).join();
+
+  hit(12100, 'page_view');
+  hit(12200, 'add_to_cart', '&epn.value=5');
+  hit(12300, 'purchase', '&epn.value=9');
+  $('jsonl').click();
+  await load('baseline', 'before.jsonl', await fixture.blob.text());
+  await load('planFile', 'plan.json', JSON.stringify({ events: { add_to_cart: { properties: { value: { type: 'number' } } }, purchase: { properties: { value: { type: 'number' } } } } }));
+  check(n('same') === '3' && issues.querySelector('.num').textContent === '0' && $('planSeen').textContent.startsWith('2 of 2'), 'both files loaded');
+  check(!$('diffList').hidden, 'loading a plan leaves the comparison open');
+  $('viewEvents').click();
+  [...$('list').querySelectorAll('.row')].at(-1).click();
+  $('viewDiff').click();
+
+  fixture.now = 20000;
+  $('clear').click();
+  check(n('missing') === '3' && $('planSeen').textContent.startsWith('0 of 2'), 'Clear keeps the baseline and the plan');
+  hit(20100, 'purchase', '&ep.value=nine');
+  await settle();
+  check(n('missing') === '2' && n('changed') === '1' && issues.querySelector('.num').textContent === '1', 'both checks follow the new session');
+  type('purchase');
+  check(shown('diffList') === 'purchase', 'filter applies to the comparison: ' + shown('diffList'));
+  issues.click();
+  check($('diffList').hidden && shown('list') === 'purchase', 'a live check returns to the events: ' + shown('list'));
+  issues.click();
+  type('');
+
+  $('undo').click();
+  await settle();
+  check(shown('list') === 'page_view,add_to_cart,purchase,purchase', 'Undo order: ' + shown('list'));
+  check(document.querySelector('#list .row.open .e')?.textContent === 'purchase', 'Undo reopens the selected row');
+  check(n('missing') === '0' && n('added') === '1' && n('same') === '3', 'Undo refreshes the comparison');
+  check(issues.querySelector('.num').textContent === '1' && $('planSeen').textContent.startsWith('2 of 2'), 'Undo refreshes the plan check');
+
+  type('page_view');
+  $('viewDiff').click();
+  $('planToggle').click();
+  document.querySelector('#planList li[data-name="add_to_cart"] button').click();
+  check($('diffList').hidden && document.activeElement.querySelector('.e').textContent === 'add_to_cart' && !$('filter').value, 'Go to from the plan leaves the comparison and the filter');
+  await settle();
+  const line = document.activeElement.querySelector('.e').getBoundingClientRect();
+  const box = $('list').getBoundingClientRect();
+  check(line.top >= box.top && line.bottom <= box.bottom, 'the event name is in view');
+  check($('list').clientHeight >= 100, 'room for the list with every band open: ' + $('list').clientHeight);
+  check(document.body.scrollWidth <= innerWidth, 'no sideways scroll');
+  // In a narrow dock the bands alone can be taller than the panel; the page scrolls then.
+  if (innerWidth > 860) check(document.documentElement.scrollHeight <= innerHeight, 'the page does not scroll');
+}
+
+// `node test/panel.mjs plan` runs only the scenarios with that word in the name.
+const only = (process.argv[2] || '').toLowerCase();
 async function run(name, test, extra = [], hash = '') {
+  if (!name.toLowerCase().includes(only)) return;
   const dir = mkdtempSync(join(tmpdir(), 'pulsecheck-panel-'));
   const ext = join(dir, 'extension');
   // file: pages can lack Resource Timing entries. Serve only the test files.
@@ -316,6 +680,14 @@ async function run(name, test, extra = [], hash = '') {
 }
 
 await run('Document replay', documents);
+await run('Tracking plan', planFlow, ['--window-size=1100,700']);
+await run('Tracking plan, narrow', planFlow, ['--window-size=411,700']);
 await run('Clear panel regression', scenario);
+await run('Undo Clear and early hits', undoClear);
+await run('Filtering', filtering);
 await run('Narrow panel', layout, ['--window-size=411,700'], '#narrow');
 await run('Wide panel', layout, ['--window-size=1100,700']);
+await run('Session comparison', comparison);
+await run('Session comparison, narrow', comparison, ['--window-size=411,700'], '#narrow');
+await run('Compare, plan and Undo together', together, ['--window-size=1100,700']);
+await run('Compare, plan and Undo together, narrow', together, ['--window-size=411,700']);

@@ -48,11 +48,16 @@ The manifest requests no extension permissions.
 3. Walk through the flow.
 4. Watch the pulse strip and live checks, then inspect or filter the recorded events.
 5. Save the Markdown file, copy it, or export JSONL.
+6. To check a release, select **Compare** and load a `.jsonl` saved earlier. The panel lists missing, added and changed events and parameters.
+
+To hold the session to a tracking plan, select **Check against a plan** and load
+a JSON or CSV file. See [`docs/tracking-plan.md`](docs/tracking-plan.md).
 
 The pulse strip draws every event on one time axis, with page loads and
 findings marked; hover a bar for details or click it to open the row. Live
 checks count duplicates, consent issues and masked fields as you record; the
-consent count leaves out cookieless pings that Consent Mode allows. Click a check to see the rows behind it; the expanded row says
+consent count includes hits sent before the page's consent default and leaves
+out cookieless pings that Consent Mode allows. Click a check to see the rows behind it; the expanded row says
 what was found and why it matters.
 
 Recording starts when the panel opens and ends when DevTools closes. Optional
@@ -121,7 +126,9 @@ match.
 
 - No backend, account, telemetry or extension-owned network requests.
 - No host, storage, download, `webRequest` or debugger permission.
-- Redaction runs before either export is created.
+- Redaction runs before any export is created.
+- A session or tracking plan you load is read in the panel, kept in memory until
+  you remove it or close DevTools, and not sent anywhere.
 - Detected emails, phone numbers and IP addresses are masked, along with
   structured fields for personal names, street addresses, postal codes,
   birth dates, hashed contact details, national IDs and user/device identifiers.
@@ -140,7 +147,8 @@ See the full [`privacy policy`](PRIVACY.md).
 
 [`skill/SKILL.md`](skill/SKILL.md) describes the companion analysis workflow. It
 turns a Pulsecheck dump into an audit report and, when a tracking plan is
-provided, compares observed events and parameters with the plan.
+provided, compares observed events and parameters with the plan. The panel's own
+plan check covers the same ground while you record.
 
 ## Where it fits
 
@@ -169,9 +177,11 @@ extension/
 ├── devtools.html / devtools.js
 ├── panel.html / panel.js
 ├── parsers.js
+├── plan.js
 ├── tap.js
 ├── redact.js
-└── export.js
+├── export.js
+└── compare.js
 test/run.mjs
 skill/SKILL.md
 tools/demo/         # synthetic session for UI checks and store screenshots
@@ -200,14 +210,17 @@ npm run validate:store
 ```
 
 The test suite covers parsers, sanitized live captures, the
-data-layer tap, redaction, consent replay, duplicate detection and both export
-formats.
+data-layer tap, redaction, consent replay, duplicate detection, session
+comparison, the plan check and the export formats. `node test/panel.mjs` runs the
+panel itself in headless Chrome.
 
 Further documentation:
 
 - [`docs/architecture.md`](docs/architecture.md)
 - [`docs/dump-format.md`](docs/dump-format.md)
+- [`docs/compare.md`](docs/compare.md)
 - [`docs/parsers.md`](docs/parsers.md)
+- [`docs/tracking-plan.md`](docs/tracking-plan.md)
 - [`docs/codebase-analysis.md`](docs/codebase-analysis.md)
 - [`docs/competitive-analysis.md`](docs/competitive-analysis.md)
 - [`STORE_SUBMISSION.md`](STORE_SUBMISSION.md)

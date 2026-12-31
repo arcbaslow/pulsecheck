@@ -9,6 +9,9 @@ popup.
 4. Reload the inspected page to see its initial tracking traffic.
 5. Trigger a page interaction that sends analytics events.
 6. Expand an event row or use **Save .md** to inspect the local export.
+7. Optional: use **Save .jsonl**, select **Clear**, then **Compare** and pick the
+   saved file. **Check against a plan** reads a JSON or CSV tracking plan the same
+   way. Both files are read locally with a file picker.
 
 The toolbar popup only explains where to find the DevTools panel.
 
